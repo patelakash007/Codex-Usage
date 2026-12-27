@@ -153,15 +153,35 @@ fn render_group_bars(items: Map<str, UsageSummary>, color: str, limit: u64) -> s
     for k in keys {
         if items.get_view(k) is .Some(s) { total_cost = total_cost + s.cost }
     }
+    // Sort keys by descending estimated API value (simple selection order for small maps)
+    let remaining = keys.clone()
     let shown: u64 = 0
     let out = ""
-    keys.sort()
-    for k in keys {
-        if shown >= limit { break }
-        if items.get_view(k) is .Some(s) {
+    while shown < limit && remaining.len() > 0 {
+        let best_idx: u64 = 0
+        let best_cost = -1.0
+        let i: u64 = 0
+        while i < remaining.len() {
+            if items.get_view(remaining[i]) is .Some(s) {
+                if s.cost > best_cost {
+                    best_cost = s.cost
+                    best_idx = i
+                }
+            }
+            i = i + 1
+        }
+        let best_key = remaining[best_idx].clone()
+        let next_rem = Vec.new<str>()
+        let j: u64 = 0
+        while j < remaining.len() {
+            if j != best_idx { next_rem.push(remaining[j].clone()) }
+            j = j + 1
+        }
+        remaining = next_rem
+        if items.get_view(best_key) is .Some(s) {
             let pct = if total_cost > 0.0 { (s.cost * 100.0 / total_cost + 0.5).to_u64() } else { 0 }
             let val = "${priced_value(s)} (${fmt_commas(s.calls)})"
-            out.push(view_bar(k, val, pct, color))
+            out.push(view_bar(best_key, val, pct, color))
             shown = shown + 1
         }
     }
@@ -177,7 +197,12 @@ struct TimingRow {
 
 fn fmt_median_ms(values: Vec<u64>) -> str {
     if values.len() == 0 { return "n/a" }
-    "${median_u64(values)} ms"
+    let ms = median_u64(values)
+    if ms < 1000 { "${ms} ms" }
+    else {
+        let tenths = (ms + 50) / 100
+        "${tenths / 10}.${tenths % 10}s"
+    }
 }
 
 fn render_activity_summary(events: [ActivitySample]) -> str {
@@ -296,12 +321,14 @@ pub fn render_mobile_dashboard(inp: DashboardInput) -> str {
     })
 
     let ct = inp.caps
+    let interval_total = ct.short_count + ct.week_count
+    let check_word = if interval_total == 1 { "check" } else { "checks" }
     let short_cap = if ct.short_count > 0 { money(ct.short_avg_usd_per_point) } else { "n/a" }
     let week_cap = if ct.week_count > 0 { money(ct.week_avg_usd_per_point) } else { "n/a" }
     let c_caps = view_card(CardArgs {
         title: "Quota Windows",
-        contents: "${view_figures3(FigPair { value: "${ct.short_count + ct.week_count}", label: "Intervals" }, FigPair { value: "${ct.short_count}", label: "5-hour" }, FigPair { value: "${ct.week_count}", label: "Weekly" })}${view_line("5h avg value / point", short_cap)}${view_line("Weekly avg value / point", week_cap)}${view_line("Saved plan periods", "${inp.plan_periods}")}${view_note("Observed local API value per quota point during comparable checks.")}",
-        badge: "${ct.short_count + ct.week_count} checks",
+        contents: "${view_figures3(FigPair { value: "${interval_total}", label: "Intervals" }, FigPair { value: "${ct.short_count}", label: "5-hour" }, FigPair { value: "${ct.week_count}", label: "Weekly" })}${view_line("5h avg value / point", short_cap)}${view_line("Weekly avg value / point", week_cap)}${view_line("Saved plan periods", "${inp.plan_periods}")}${view_note("Observed local API value per quota point during comparable checks.")}",
+        badge: "${interval_total} ${check_word}",
         tone: "blue",
     })
 
@@ -312,9 +339,10 @@ pub fn render_mobile_dashboard(inp: DashboardInput) -> str {
     } else {
         view_note("Rolling 5-hour totals populate as snapshots are saved.")
     }
+    let prompt_grid = "<div class=\"window-strip\" style=\"grid-template-columns:repeat(2,minmax(0,1fr))\"><div class=\"window-chip\"><span>Prompt &lt;50k</span><b>${fmt_commas(es.under_50k)}</b></div><div class=\"window-chip\"><span>Prompt 50k–100k</span><b>${fmt_commas(es.from_50k_to_100k)}</b></div><div class=\"window-chip\"><span>Prompt 100k–200k</span><b>${fmt_commas(es.from_100k_to_200k)}</b></div><div class=\"window-chip\"><span>Prompt 200k+</span><b>${fmt_commas(es.over_200k)}</b></div></div>"
     let c_5h = view_card(CardArgs {
         title: "5-Hour Usage & Call Size",
-        contents: "${w5_rows}${view_line("Call tokens p50 / p95", "${fmt_compact_u64(es.median_tokens)} / ${fmt_compact_u64(es.p95_tokens)}")}${view_line("Prompt bands", "<50k: ${es.under_50k} · 50-100k: ${es.from_50k_to_100k} · 100-200k: ${es.from_100k_to_200k} · 200k+: ${es.over_200k}")}",
+        contents: "${w5_rows}${view_line("Call tokens p50 / p95", "${fmt_compact_u64(es.median_tokens)} / ${fmt_compact_u64(es.p95_tokens)}")}${prompt_grid}",
         badge: "${fmt_commas(inp.history_rows)} readings",
         tone: "amber",
     })
