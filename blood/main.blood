@@ -131,14 +131,26 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
 
     // Compute dashboard analytics
     let bridge = compute_weekly_bridge(days)
-    let ins = daily_insights(data.days)
+    let _ins_basic = daily_insights(data.days)
     let saved_days = saved_daily_values(days)
     let chart_days = if saved_days.len() > 0 { saved_days } else { data.days.clone() }
     let cw = compute_chart_windows(chart_days)
     let w5 = saved_window_stats(history)
     let cap_totals = summarize_caps(caps_data)
-    let resets = count_reset_increases(history)
-    let hist_days = count_history_days(history)
+    let _resets = count_reset_increases(history)
+    let _hist_days = count_history_days(history)
+
+    let bundle = build_codex_insights(CodexInsightsArgs {
+        samples: totals.samples,
+        rates,
+        activity: totals.activity,
+        history: history.clone(),
+        days_csv: days,
+        plan_periods: plan_data.periods,
+        caps: cap_totals,
+        plan_name: meter.plan.clone(),
+        now,
+    })
 
     let quota_label = if meter.live { "live" } else { "saved/offline" }
     let life_line = "${fmt_commas(summary.calls)} calls | ${fmt_compact_u64(summary.total)} tokens | ${priced_value(summary)}"
@@ -153,19 +165,12 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
         quality,
         summary,
         breakdown: data,
-        meter,
         history_rows: history.rows.len(),
-        history_days: hist_days,
         win5h: w5,
-        insights: ins,
         bridge,
         chart_windows: cw,
         chart_days,
-        caps: cap_totals,
-        reset_increases: resets,
-        plan_periods: plan_data.periods.rows.len(),
-        activity: totals.activity,
-        now,
+        insights: bundle,
     })
 
     // Stage sanitized public files for codex-publish

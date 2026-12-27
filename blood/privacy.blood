@@ -158,7 +158,7 @@ pub fn sanitize_findings_export(findings_text: str) -> ExportResult {
     if !public_text(summary) {
         return ExportResult { ok: false, content: "", error: "FINDINGS.md summary contains blocked private terms." }
     }
-    let notes = summary.replace("(README.md)", "(../README.md)").replace("(report.html)", "(../index.html)")
+    let notes = summary.replace("(README.md)", "(../README.md)").replace("(report.html)", "(../index.html)").replace("(index.html)", "(../index.html)")
     ExportResult { ok: true, content: "${notes}\n${SUMMARY_END}\n", error: "" }
 }
 

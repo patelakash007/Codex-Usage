@@ -1,0 +1,1170 @@
+namespace codex_usage
+
+// Deep analytics engine for Daybreak Insights (Codex-usage):
+// full per-model & effort aggregation (never pre-capped at 8), single-model task costs,
+// meter-aligned weekly comparisons, workload-adjusted behavior change detection,
+// IST on-peak vs. off-peak timing, 28-day heatmap, and practical subscription capacity.
+
+pub struct ModelStat {
+    pub name: str
+    pub base_model: str
+    pub effort: str
+    pub calls: u64
+    pub tasks: u64
+    pub fresh_in: u64
+    pub cache_read: u64
+    pub out: u64
+    pub thinking: u64
+    pub visible: u64
+    pub total_tokens: u64
+    pub cost: f64
+    pub cache_saved: f64
+    pub unpriced: u64
+    pub cache_hit_x10: u64
+    pub thinking_share_x10: u64
+    pub avg_thinking_call: u64
+    pub avg_thinking_task: u64
+    pub median_cost_task: f64
+    pub mean_cost_task: f64
+    pub avg_tokens_task: u64
+    pub cost_per_1m: f64
+    pub ttft_p50_ms: u64
+    pub ttft_p95_ms: u64
+    pub wall_p50_ms: u64
+    pub tok_per_sec_x10: u64
+    pub tool_calls: u64
+    pub tool_failures: u64
+    pub tools_per_task_x10: u64
+    pub tool_fail_x10: u64
+    pub first_day: str
+    pub last_day: str
+    pub recent_7d_cost: f64
+    pub est_tasks_per_wk: u64
+    pub capacity_label: str
+}
+
+pub struct ToolCatStat {
+    pub category: str
+    pub count: u64
+    pub failures: u64
+    pub fail_x10: u64
+    pub median_ms: u64
+}
+
+pub struct PeriodSlice {
+    pub label: str
+    pub start_day: str
+    pub end_day: str
+    pub days: u64
+    pub calls: u64
+    pub tasks: u64
+    pub fresh_in: u64
+    pub cache_read: u64
+    pub out: u64
+    pub thinking: u64
+    pub visible: u64
+    pub total_tokens: u64
+    pub cost: f64
+    pub uncached: f64
+    pub cache_saved: f64
+    pub unpriced: u64
+    pub cache_hit_x10: u64
+    pub thinking_share_x10: u64
+    pub out_share_x10: u64
+    pub avg_tokens_task: u64
+    pub avg_cost_task: f64
+}
+
+pub struct MeterCycle {
+    pub start_label: str
+    pub end_label: str
+    pub elapsed_hours: u64
+    pub complete: bool
+    pub calls: u64
+    pub tasks: u64
+    pub total_tokens: u64
+    pub cost: f64
+    pub cache_hit_x10: u64
+    pub thinking_share_x10: u64
+    pub avg_cost_task: f64
+}
+
+pub struct MeterWeekPair {
+    pub has_pair: bool
+    pub matched_hours: u64
+    pub current: MeterCycle
+    pub prior_full: MeterCycle
+    pub prior_matched: MeterCycle
+    pub completed: Vec<MeterCycle>
+}
+
+pub struct BehaviorChangeRow {
+    pub model_name: str
+    pub prior_calls: u64
+    pub recent_calls: u64
+    pub matched_pct: u64
+    pub raw_think_prior: u64
+    pub raw_think_recent: u64
+    pub adj_think_delta_x10: u64
+    pub adj_think_neg: bool
+    pub raw_ttft_prior: u64
+    pub raw_ttft_recent: u64
+    pub raw_out_prior: u64
+    pub raw_out_recent: u64
+    pub cache_prior_x10: u64
+    pub cache_recent_x10: u64
+    pub verdict: str
+}
+
+pub struct PeakBandStat {
+    pub label: str
+    pub hours_desc: str
+    pub calls: u64
+    pub ttft_p50_ms: u64
+    pub wall_p50_ms: u64
+    pub think_p50: u64
+}
+
+pub struct DayHeatCell {
+    pub day: str
+    pub tokens: u64
+    pub cost: f64
+    pub calls: u64
+    pub level: u64
+}
+
+pub struct HourBlockStat {
+    pub label: str
+    pub calls: u64
+    pub tokens: u64
+}
+
+pub struct CodexCapacity {
+    pub plan: str
+    pub short_intervals: u64
+    pub week_intervals: u64
+    pub est_5h_cap: f64
+    pub est_wk_cap: f64
+    pub short_per_pt: f64
+    pub week_per_pt: f64
+    pub weekly_demand: f64
+    pub demand_pct: u64
+    pub exhaustions: u64
+    pub plan_periods: u64
+    pub verdict: str
+}
+
+pub struct CodexInsightsBundle {
+    pub coverage_day: str
+    pub recent_7d: PeriodSlice
+    pub prior_7d: PeriodSlice
+    pub rolling_30d: PeriodSlice
+    pub month_mtd: PeriodSlice
+    pub prev_month: PeriodSlice
+    pub lifetime: PeriodSlice
+    pub live_5h_calls: u64
+    pub live_5h_tokens: u64
+    pub live_5h_cost: f64
+    pub live_5h_stamp: str
+    pub top_base_models: Vec<ModelStat>
+    pub all_variant_models: Vec<ModelStat>
+    pub mixed_tasks: u64
+    pub meter_weeks: MeterWeekPair
+    pub behavior_rows: Vec<BehaviorChangeRow>
+    pub peak_bands: Vec<PeakBandStat>
+    pub heatmap_28d: Vec<DayHeatCell>
+    pub hour_blocks: Vec<HourBlockStat>
+    pub active_days: u64
+    pub longest_streak: u64
+    pub busiest_day: str
+    pub busiest_day_cost: f64
+    pub cheapest_day: str
+    pub cheapest_day_cost: f64
+    pub weekday_avg_cost: f64
+    pub weekend_avg_cost: f64
+    pub overall_ttft_p50_ms: u64
+    pub overall_ttft_p95_ms: u64
+    pub overall_wall_p50_ms: u64
+    pub overall_wall_p95_ms: u64
+    pub overall_turns: u64
+    pub interrupted: u64
+    pub errors: u64
+    pub compactions: u64
+    pub tool_cats: Vec<ToolCatStat>
+    pub total_tools: u64
+    pub total_tool_failures: u64
+    pub capacity: CodexCapacity
+    pub highlights: Vec<str>
+}
+
+pub fn pct_x10_u64(num: u64, den: u64) -> u64 {
+    if den == 0 { return 0 }
+    (num * 1000 + den / 2) / den
+}
+
+pub fn fmt_pct_x10(v: u64) -> str {
+    "${v / 10}.${v % 10}%"
+}
+
+pub fn empty_period_slice(label: str) -> PeriodSlice {
+    PeriodSlice {
+        label: label.clone(), start_day: "", end_day: "", days: 0, calls: 0, tasks: 0,
+        fresh_in: 0, cache_read: 0, out: 0, thinking: 0, visible: 0, total_tokens: 0,
+        cost: 0.0, uncached: 0.0, cache_saved: 0.0, unpriced: 0,
+        cache_hit_x10: 0, thinking_share_x10: 0, out_share_x10: 0,
+        avg_tokens_task: 0, avg_cost_task: 0.0,
+    }
+}
+
+fn prompt_stratum(input_tokens: u64) -> u64 {
+    if input_tokens < 30000 { 0 }
+    else if input_tokens < 100000 { 1 }
+    else if input_tokens < 200000 { 2 }
+    else { 3 }
+}
+
+fn fmt_epoch_short(ts_sec: u64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: ts_sec.to_i64() * 1000000000 }
+    let dt = (try std.time.local(t)).ok() ?? std.time.utc(t)
+    std.time.format_civil(dt, "%b %d %H:%M")
+}
+
+struct ParsedSample {
+    ts_sec: u64
+    day: str
+    hour: u64
+    task_id: u64
+    complete: bool
+    base_model: str
+    effort: str
+    variant: str
+    fresh: u64
+    cached: u64
+    out: u64
+    thinking: u64
+    visible: u64
+    total: u64
+    cost: f64
+    uncached: f64
+    unpriced: bool
+}
+
+fn parse_samples(samples: [UsageSample], rates: [u8]) -> Vec<ParsedSample> needs { std.sys.Clock } {
+    let out = Vec.with_capacity<ParsedSample>(samples.len())
+    let i: u64 = 0
+    while i < samples.len() {
+        let s = samples[i]
+        let base = clean_label(s.model, "unknown")
+        let eff = clean_label(s.effort, "unspecified")
+        let variant = "${base} · ${eff}"
+        let price = model_price(rates, s.model, s.tokens.input, s.cache_writes)
+        let cost = 0.0
+        let uncached = 0.0
+        let unpriced = true
+        if price is .Some(p) {
+            cost = token_cost(s.tokens, p)
+            uncached = (token_value_micro_usd(s.tokens.input, p.fresh) + token_value_micro_usd(s.tokens.output, p.output)).to_f64() / 1000000.0
+            unpriced = false
+        }
+        let ts_sec: u64 = 0
+        let day = ""
+        let hour: u64 = 0
+        if (try std.time.parse_rfc3339(s.timestamp)).ok() is .Some(ts) {
+            ts_sec = (ts.ns / 1000000000).to_u64()
+            let dt = (try std.time.local(ts)).ok() ?? std.time.utc(ts)
+            day = std.time.format_date(dt.date)
+            hour = dt.time.hour.to_u64()
+        }
+        out.push(ParsedSample {
+            ts_sec, day, hour,
+            task_id: s.request_number,
+            complete: s.complete && s.user_linked,
+            base_model: base, effort: eff, variant,
+            fresh: s.tokens.input - s.tokens.cached,
+            cached: s.tokens.cached,
+            out: s.tokens.output,
+            thinking: s.tokens.reasoning,
+            visible: s.tokens.output - s.tokens.reasoning,
+            total: s.tokens.total,
+            cost, uncached, unpriced,
+        })
+        i = i + 1
+    }
+    out
+}
+
+fn slice_parsed(items: [ParsedSample], label: str, start_day: str, end_day: str, span_days: u64) -> PeriodSlice {
+    let s = empty_period_slice(label)
+    s.start_day = start_day.clone()
+    s.end_day = end_day.clone()
+    s.days = span_days
+    let task_set = std.Set.new<u64>()
+    let i: u64 = 0
+    while i < items.len() {
+        let c = items[i]
+        let ok = if start_day == "" && end_day == "" { true }
+            else { c.day.len() == 10 && c.day >= start_day && c.day <= end_day }
+        if ok {
+            s.calls = s.calls + 1
+            if c.task_id > 0 { task_set.insert(c.task_id) }
+            s.fresh_in = s.fresh_in + c.fresh
+            s.cache_read = s.cache_read + c.cached
+            s.out = s.out + c.out
+            s.thinking = s.thinking + c.thinking
+            s.visible = s.visible + c.visible
+            s.total_tokens = s.total_tokens + c.total
+            s.cost = s.cost + c.cost
+            s.uncached = s.uncached + c.uncached
+            if c.unpriced { s.unpriced = s.unpriced + 1 }
+        }
+        i = i + 1
+    }
+    s.tasks = task_set.len()
+    s.cache_saved = if s.uncached > s.cost { s.uncached - s.cost } else { 0.0 }
+    s.cache_hit_x10 = pct_x10_u64(s.cache_read, s.fresh_in + s.cache_read)
+    s.thinking_share_x10 = pct_x10_u64(s.thinking, s.out)
+    s.out_share_x10 = pct_x10_u64(s.out, s.total_tokens)
+    if s.tasks > 0 {
+        s.avg_tokens_task = (s.total_tokens + s.tasks / 2) / s.tasks
+        s.avg_cost_task = s.cost / s.tasks.to_f64()
+    }
+    s
+}
+
+struct ModelAccum {
+    name: str
+    base_model: str
+    effort: str
+    calls: u64
+    fresh: u64
+    cached: u64
+    out: u64
+    thinking: u64
+    visible: u64
+    total: u64
+    cost: f64
+    uncached: f64
+    recent_7d_cost: f64
+    unpriced: u64
+    first_day: str
+    last_day: str
+}
+
+struct TaskRec {
+    model_key: str
+    mixed: bool
+    cost: f64
+    tokens: u64
+    thinking: u64
+    out: u64
+}
+
+fn model_capacity_label(est_tasks_wk: u64, recent_7d_cost: f64, est_wk_cap: f64, tasks: u64) -> str {
+    if est_wk_cap <= 0.0 || tasks < 3 || est_tasks_wk == 0 { return "Need more data" }
+    let pace_pct = (recent_7d_cost * 100.0 / est_wk_cap + 0.5).to_u64()
+    if pace_pct <= 25 && est_tasks_wk >= 200 { "Practically unlimited" }
+    else if pace_pct <= 55 && est_tasks_wk >= 60 { "Comfortable" }
+    else if pace_pct <= 85 { "Watch on heavy weeks" }
+    else { "Tight pool" }
+}
+
+fn build_codex_models(
+    items: [ParsedSample],
+    activity: [ActivitySample],
+    by_base: bool,
+    recent_start: str,
+    est_wk_cap: f64,
+) -> (Vec<ModelStat>, u64) {
+    let accs = Map.new<str, ModelAccum>()
+    let task_map = Map.new<u64, TaskRec>()
+
+    let i: u64 = 0
+    while i < items.len() {
+        let c = items[i]
+        let key = if by_base { c.base_model.clone() } else { c.variant.clone() }
+        let acc = accs.remove(key) ?? ModelAccum {
+            name: key.clone(),
+            base_model: c.base_model.clone(),
+            effort: if by_base { "All" } else { c.effort.clone() },
+            calls: 0, fresh: 0, cached: 0, out: 0, thinking: 0, visible: 0, total: 0,
+            cost: 0.0, uncached: 0.0, recent_7d_cost: 0.0, unpriced: 0, first_day: "", last_day: "",
+        }
+        acc.calls = acc.calls + 1
+        acc.fresh = acc.fresh + c.fresh
+        acc.cached = acc.cached + c.cached
+        acc.out = acc.out + c.out
+        acc.thinking = acc.thinking + c.thinking
+        acc.visible = acc.visible + c.visible
+        acc.total = acc.total + c.total
+        acc.cost = acc.cost + c.cost
+        acc.uncached = acc.uncached + c.uncached
+        if c.unpriced { acc.unpriced = acc.unpriced + 1 }
+        if recent_start != "" && c.day >= recent_start { acc.recent_7d_cost = acc.recent_7d_cost + c.cost }
+        if c.day.len() == 10 {
+            if acc.first_day == "" || c.day < acc.first_day { acc.first_day = c.day.clone() }
+            if acc.last_day == "" || c.day > acc.last_day { acc.last_day = c.day.clone() }
+        }
+        accs.insert(key.clone(), acc)
+
+        if c.task_id > 0 {
+            let tr = task_map.remove(c.task_id) ?? TaskRec {
+                model_key: key.clone(), mixed: false, cost: 0.0, tokens: 0, thinking: 0, out: 0,
+            }
+            if tr.model_key != key { tr.mixed = true }
+            tr.cost = tr.cost + c.cost
+            tr.tokens = tr.tokens + c.total
+            tr.thinking = tr.thinking + c.thinking
+            tr.out = tr.out + c.out
+            task_map.insert(c.task_id, tr)
+        }
+        i = i + 1
+    }
+
+    // Collect per-model timing & tool counts from activity
+    let m_ttfts = Map.new<str, Vec<u64>>()
+    let m_walls = Map.new<str, Vec<u64>>()
+    let m_tps = Map.new<str, Vec<u64>>()
+    let m_tools = Map.new<str, u64>()
+    let m_tfails = Map.new<str, u64>()
+    let ai: u64 = 0
+    while ai < activity.len() {
+        let a = activity[ai]
+        let key = if by_base { a.base_model.clone() } else { a.model.clone() }
+        if a.kind == "task_complete" {
+            if a.first is .Some(f) {
+                let v = m_ttfts.remove(key) ?? Vec.new<u64>()
+                v.push(f)
+                m_ttfts.insert(key.clone(), v)
+            }
+            if a.duration is .Some(d) {
+                let v = m_walls.remove(key) ?? Vec.new<u64>()
+                v.push(d)
+                m_walls.insert(key.clone(), v)
+                if a.turn_number > 0 {
+                    if task_map.get_view(a.turn_number) is .Some(tr) {
+                        if !tr.mixed && tr.out >= 10 {
+                            let f_ms = a.first ?? 0
+                            let gen_ms = if d > f_ms + 50 { d - f_ms } else { d }
+                            if gen_ms >= 50 {
+                                let tps = (tr.out * 10000 + gen_ms / 2) / gen_ms
+                                let tv = m_tps.remove(key) ?? Vec.new<u64>()
+                                tv.push(tps)
+                                m_tps.insert(key.clone(), tv)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if a.kind != "task_aborted" && a.kind != "turn_aborted" && a.kind != "Context summary" {
+            let prev = m_tools.lookup(key) ?? 0
+            m_tools.insert(key.clone(), prev + 1)
+            if a.status == "failed" {
+                let pf = m_tfails.lookup(key) ?? 0
+                m_tfails.insert(key.clone(), pf + 1)
+            }
+        }
+        ai = ai + 1
+    }
+
+    let task_costs = Map.new<str, Vec<f64>>()
+    let task_counts = Map.new<str, u64>()
+    let task_cost_sums = Map.new<str, f64>()
+    let task_tok_sums = Map.new<str, u64>()
+    let task_think_sums = Map.new<str, u64>()
+    let mixed_tasks: u64 = 0
+
+    for tid in task_map.keys_view() {
+        if task_map.get_view(tid) is .Some(tr) {
+            if tr.mixed {
+                mixed_tasks = mixed_tasks + 1
+            } else {
+                let mk = tr.model_key.clone()
+                task_counts.insert(mk.clone(), (task_counts.lookup(mk) ?? 0) + 1)
+                task_cost_sums.insert(mk.clone(), (task_cost_sums.lookup(mk) ?? 0.0) + tr.cost)
+                task_tok_sums.insert(mk.clone(), (task_tok_sums.lookup(mk) ?? 0) + tr.tokens)
+                task_think_sums.insert(mk.clone(), (task_think_sums.lookup(mk) ?? 0) + tr.thinking)
+                let cv = task_costs.remove(mk) ?? Vec.new<f64>()
+                cv.push(tr.cost)
+                task_costs.insert(mk, cv)
+            }
+        }
+    }
+
+    let raw = Vec.new<ModelStat>()
+    for mk in accs.keys_view() {
+        if accs.get_view(mk) is .Some(a) {
+            let tasks = task_counts.lookup(mk) ?? 0
+            let tc_vec = task_costs.lookup(mk) ?? Vec.new<f64>()
+            let med_ct = median_f64(tc_vec)
+            let mean_ct = if tasks > 0 { (task_cost_sums.lookup(mk) ?? 0.0) / tasks.to_f64() } else { 0.0 }
+            let avg_tok = if tasks > 0 { (task_tok_sums.lookup(mk) ?? 0) / tasks } else { 0 }
+            let avg_th_t = if tasks > 0 { (task_think_sums.lookup(mk) ?? 0) / tasks } else { 0 }
+            let tools_c = m_tools.lookup(mk) ?? 0
+            let tfails = m_tfails.lookup(mk) ?? 0
+            let saved = if a.uncached > a.cost { a.uncached - a.cost } else { 0.0 }
+            let cost_1m = if a.total > 0 { a.cost * 1000000.0 / a.total.to_f64() } else { 0.0 }
+            let ref_ct = if med_ct > 0.0 { med_ct } else { mean_ct }
+            let est_wk = if est_wk_cap > 0.0 && ref_ct > 0.0001 { (est_wk_cap / ref_ct).to_u64() } else { 0 }
+            let cap_lbl = model_capacity_label(est_wk, a.recent_7d_cost, est_wk_cap, tasks)
+            let ttfts = m_ttfts.lookup(mk) ?? Vec.new<u64>()
+            let walls = m_walls.lookup(mk) ?? Vec.new<u64>()
+            let tps_v = m_tps.lookup(mk) ?? Vec.new<u64>()
+
+            raw.push(ModelStat {
+                name: a.name.clone(),
+                base_model: a.base_model.clone(),
+                effort: a.effort.clone(),
+                calls: a.calls,
+                tasks,
+                fresh_in: a.fresh,
+                cache_read: a.cached,
+                out: a.out,
+                thinking: a.thinking,
+                visible: a.visible,
+                total_tokens: a.total,
+                cost: a.cost,
+                cache_saved: saved,
+                unpriced: a.unpriced,
+                cache_hit_x10: pct_x10_u64(a.cached, a.fresh + a.cached),
+                thinking_share_x10: pct_x10_u64(a.thinking, a.out),
+                avg_thinking_call: if a.calls > 0 { a.thinking / a.calls } else { 0 },
+                avg_thinking_task: avg_th_t,
+                median_cost_task: med_ct,
+                mean_cost_task: mean_ct,
+                avg_tokens_task: avg_tok,
+                cost_per_1m: cost_1m,
+                ttft_p50_ms: median_u64(ttfts),
+                ttft_p95_ms: percentile_u64(ttfts, 95),
+                wall_p50_ms: median_u64(walls),
+                tok_per_sec_x10: median_u64(tps_v),
+                tool_calls: tools_c,
+                tool_failures: tfails,
+                tools_per_task_x10: if tasks > 0 { (tools_c * 10 + tasks / 2) / tasks } else { 0 },
+                tool_fail_x10: pct_x10_u64(tfails, tools_c),
+                first_day: a.first_day.clone(),
+                last_day: a.last_day.clone(),
+                recent_7d_cost: a.recent_7d_cost,
+                est_tasks_per_wk: est_wk,
+                capacity_label: cap_lbl,
+            })
+        }
+    }
+
+    // Sort descending by call count (tie-break alphabetically)
+    let sorted = Vec.new<ModelStat>()
+    let used = Vec.filled<bool>(raw.len(), false)
+    let k: u64 = 0
+    while k < raw.len() {
+        let best: u64 = std.u64.MAX
+        let j: u64 = 0
+        while j < raw.len() {
+            if !used[j] {
+                if best == std.u64.MAX || raw[j].calls > raw[best].calls || (raw[j].calls == raw[best].calls && raw[j].name < raw[best].name) {
+                    best = j
+                }
+            }
+            j = j + 1
+        }
+        if best != std.u64.MAX {
+            used[best] = true
+            sorted.push(raw[best].clone())
+        }
+        k = k + 1
+    }
+    (sorted, mixed_tasks)
+}
+
+fn empty_meter_cycle() -> MeterCycle {
+    MeterCycle {
+        start_label: "", end_label: "", elapsed_hours: 0, complete: false,
+        calls: 0, tasks: 0, total_tokens: 0, cost: 0.0,
+        cache_hit_x10: 0, thinking_share_x10: 0, avg_cost_task: 0.0,
+    }
+}
+
+fn slice_meter_cycle(items: [ParsedSample], start_sec: u64, end_sec: u64, complete: bool) -> MeterCycle needs { std.sys.Clock } {
+    let tasks = std.Set.new<u64>()
+    let calls: u64 = 0
+    let fresh: u64 = 0
+    let cache: u64 = 0
+    let out_t: u64 = 0
+    let think: u64 = 0
+    let total: u64 = 0
+    let cost = 0.0
+    let i: u64 = 0
+    while i < items.len() {
+        let c = items[i]
+        if c.ts_sec >= start_sec && c.ts_sec < end_sec {
+            calls = calls + 1
+            if c.task_id > 0 { tasks.insert(c.task_id) }
+            fresh = fresh + c.fresh
+            cache = cache + c.cached
+            out_t = out_t + c.out
+            think = think + c.thinking
+            total = total + c.total
+            cost = cost + c.cost
+        }
+        i = i + 1
+    }
+    let tcnt = tasks.len()
+    MeterCycle {
+        start_label: fmt_epoch_short(start_sec),
+        end_label: fmt_epoch_short(end_sec),
+        elapsed_hours: if end_sec > start_sec { (end_sec - start_sec) / 3600 } else { 0 },
+        complete, calls, tasks: tcnt, total_tokens: total, cost,
+        cache_hit_x10: pct_x10_u64(cache, fresh + cache),
+        thinking_share_x10: pct_x10_u64(think, out_t),
+        avg_cost_task: if tcnt > 0 { cost / tcnt.to_f64() } else { 0.0 },
+    }
+}
+
+fn build_codex_meter_weeks(plan_periods: HistoryData, history: HistoryData, items: [ParsedSample], now_sec: u64) -> MeterWeekPair needs { std.sys.Clock } {
+    let resets = Vec.new<u64>()
+    // Collect weekly end timestamps from plan_history.csv first
+    if plan_periods.valid && plan_periods.header.len() > 0 {
+        let ph = plan_periods.header.view_of()
+        let wcol = column(ph, "window")
+        let ecol = column(ph, "end_utc")
+        for row in plan_periods.rows {
+            let r = row.view_of()
+            if cell(r, wcol) == "Weekly" {
+                let iso = cell(r, ecol)
+                if (try std.time.parse_rfc3339(iso)).ok() is .Some(ts) {
+                    let sec = (ts.ns / 1000000000).to_u64()
+                    let dup = false
+                    let k: u64 = 0
+                    while k < resets.len() {
+                        let d = if sec > resets[k] { sec - resets[k] } else { resets[k] - sec }
+                        if d < 3600 { dup = true; break }
+                        k = k + 1
+                    }
+                    if !dup { resets.push(sec) }
+                }
+            }
+        }
+    }
+    // Also include week_reset epoch timestamps from history.csv
+    if history.valid && history.header.len() > 0 {
+        let hh = history.header.view_of()
+        let rcol = column(hh, "week_reset")
+        for row in history.rows {
+            let raw = cell(row.view_of(), rcol)
+            if (try std.num.parse_u64(raw)).ok() is .Some(sec) {
+                if sec > 1600000000 && sec < 4102444800 {
+                    let dup = false
+                    let k: u64 = 0
+                    while k < resets.len() {
+                        let d = if sec > resets[k] { sec - resets[k] } else { resets[k] - sec }
+                        if d < 3600 { dup = true; break }
+                        k = k + 1
+                    }
+                    if !dup { resets.push(sec) }
+                }
+            }
+        }
+    }
+    resets.sort()
+    let week_sec: u64 = 604800
+    let completed = Vec.new<MeterCycle>()
+    if resets.len() == 0 {
+        return MeterWeekPair {
+            has_pair: false, matched_hours: 0,
+            current: empty_meter_cycle(), prior_full: empty_meter_cycle(), prior_matched: empty_meter_cycle(),
+            completed,
+        }
+    }
+    let cur_end = resets[resets.len() - 1]
+    let cur_start = if cur_end > week_sec { cur_end - week_sec } else { 0 }
+    let cur_obs = if now_sec < cur_end && now_sec > cur_start { now_sec } else { cur_end }
+    let current = slice_meter_cycle(items, cur_start, cur_obs, now_sec >= cur_end)
+    let matched_sec = if cur_obs > cur_start { cur_obs - cur_start } else { week_sec }
+
+    let prior_end = if resets.len() >= 2 && resets[resets.len() - 2] <= cur_start + 3600 {
+        resets[resets.len() - 2]
+    } else { cur_start }
+    let prior_start = if prior_end > week_sec { prior_end - week_sec } else { 0 }
+    let prior_full = slice_meter_cycle(items, prior_start, prior_end, true)
+    let pm_end = if prior_start + matched_sec < prior_end { prior_start + matched_sec } else { prior_end }
+    let prior_matched = slice_meter_cycle(items, prior_start, pm_end, true)
+
+    let ri: u64 = 0
+    while ri < resets.len() {
+        let re = resets[ri]
+        if re <= now_sec {
+            let rs = if re > week_sec { re - week_sec } else { 0 }
+            completed.push(slice_meter_cycle(items, rs, re, true))
+        }
+        ri = ri + 1
+    }
+    MeterWeekPair {
+        has_pair: current.calls > 0 || prior_full.calls > 0,
+        matched_hours: matched_sec / 3600,
+        current, prior_full, prior_matched, completed,
+    }
+}
+
+fn build_codex_behavior(items: [ParsedSample], activity: [ActivitySample], prior_start: str, recent_start: str, end_day: str) -> Vec<BehaviorChangeRow> needs { std.sys.Clock } {
+    let variants = Vec.new<str>()
+    let seen = std.Set.new<str>()
+    let i: u64 = 0
+    while i < items.len() {
+        if items[i].day >= prior_start && items[i].day <= end_day {
+            if seen.insert(items[i].variant.clone()) { variants.push(items[i].variant.clone()) }
+        }
+        i = i + 1
+    }
+
+    // Group task_complete TTFT by variant + period
+    let p_ttft_map = Map.new<str, Vec<u64>>()
+    let r_ttft_map = Map.new<str, Vec<u64>>()
+    let ai: u64 = 0
+    while ai < activity.len() {
+        let a = activity[ai]
+        if a.kind == "task_complete" && a.first is .Some(f) && a.timestamp != "" {
+            if (try std.time.parse_rfc3339(a.timestamp)).ok() is .Some(ts) {
+                let d = local_stamp(ts, "%Y-%m-%d")
+                if d >= prior_start && d <= end_day {
+                    if d < recent_start {
+                        let v = p_ttft_map.remove(a.model) ?? Vec.new<u64>()
+                        v.push(f)
+                        p_ttft_map.insert(a.model.clone(), v)
+                    } else {
+                        let v = r_ttft_map.remove(a.model) ?? Vec.new<u64>()
+                        v.push(f)
+                        r_ttft_map.insert(a.model.clone(), v)
+                    }
+                }
+            }
+        }
+        ai = ai + 1
+    }
+
+    let rows = Vec.new<BehaviorChangeRow>()
+    let vi: u64 = 0
+    while vi < variants.len() {
+        let vn = variants[vi]
+        let p_th = Vec.new<u64>()
+        let r_th = Vec.new<u64>()
+        let p_out = Vec.new<u64>()
+        let r_out = Vec.new<u64>()
+        let p_fresh: u64 = 0
+        let p_cache: u64 = 0
+        let r_fresh: u64 = 0
+        let r_cache: u64 = 0
+        let p_s = [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()]
+        let r_s = [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()]
+
+        let ci: u64 = 0
+        while ci < items.len() {
+            let c = items[ci]
+            if c.variant == vn && c.day >= prior_start && c.day <= end_day {
+                let st = prompt_stratum(c.fresh + c.cached)
+                if c.day < recent_start {
+                    p_th.push(c.thinking); p_out.push(c.out)
+                    p_fresh = p_fresh + c.fresh; p_cache = p_cache + c.cached
+                    p_s[st].push(c.thinking)
+                } else {
+                    r_th.push(c.thinking); r_out.push(c.out)
+                    r_fresh = r_fresh + c.fresh; r_cache = r_cache + c.cached
+                    r_s[st].push(c.thinking)
+                }
+            }
+            ci = ci + 1
+        }
+        let pc = p_th.len()
+        let rc = r_th.len()
+        if pc >= 8 && rc >= 8 {
+            let raw_th_p = median_u64(p_th)
+            let raw_th_r = median_u64(r_th)
+            let w_sum: u64 = 0
+            let th_p_w: u64 = 0
+            let th_r_w: u64 = 0
+            let mp: u64 = 0
+            let mr: u64 = 0
+            let s: u64 = 0
+            while s < 4 {
+                let pn = p_s[s].len()
+                let rn = r_s[s].len()
+                if pn >= 3 && rn >= 3 {
+                    let w = if pn < rn { pn } else { rn }
+                    w_sum = w_sum + w
+                    th_p_w = th_p_w + median_u64(p_s[s]) * w
+                    th_r_w = th_r_w + median_u64(r_s[s]) * w
+                    mp = mp + pn; mr = mr + rn
+                }
+                s = s + 1
+            }
+            let matched_pct = if pc + rc > 0 { ((mp + mr) * 100) / (pc + rc) } else { 0 }
+            let adj_neg = th_r_w < th_p_w
+            let adj_diff = if adj_neg { th_p_w - th_r_w } else { th_r_w - th_p_w }
+            let adj_pct = if th_p_w > 0 { (adj_diff * 1000 + th_p_w / 2) / th_p_w } else { 0 }
+            let raw_diff = if raw_th_r > raw_th_p { raw_th_r - raw_th_p } else { raw_th_p - raw_th_r }
+            let raw_pct = if raw_th_p > 0 { (raw_diff * 1000 + raw_th_p / 2) / raw_th_p } else { 0 }
+
+            let verdict = if w_sum < 6 || matched_pct < 50 { "Limited match" }
+                else if adj_pct >= 200 { "Observed shift" }
+                else if raw_pct >= 250 && adj_pct < 150 { "Workload mix shift" }
+                else { "Steady" }
+
+            let p_tt = p_ttft_map.lookup(vn) ?? Vec.new<u64>()
+            let r_tt = r_ttft_map.lookup(vn) ?? Vec.new<u64>()
+            rows.push(BehaviorChangeRow {
+                model_name: vn.clone(),
+                prior_calls: pc,
+                recent_calls: rc,
+                matched_pct,
+                raw_think_prior: raw_th_p,
+                raw_think_recent: raw_th_r,
+                adj_think_delta_x10: adj_pct,
+                adj_think_neg: adj_neg,
+                raw_ttft_prior: median_u64(p_tt),
+                raw_ttft_recent: median_u64(r_tt),
+                raw_out_prior: median_u64(p_out),
+                raw_out_recent: median_u64(r_out),
+                cache_prior_x10: pct_x10_u64(p_cache, p_fresh + p_cache),
+                cache_recent_x10: pct_x10_u64(r_cache, r_fresh + r_cache),
+                verdict,
+            })
+        }
+        vi = vi + 1
+    }
+    rows
+}
+
+fn build_codex_peak_bands(items: [ParsedSample], activity: [ActivitySample]) -> Vec<PeakBandStat> needs { std.sys.Clock } {
+    let counts = [0u64, 0u64, 0u64]
+    let thinks = [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()]
+    let ttfts = [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()]
+    let walls = [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()]
+
+    let i: u64 = 0
+    while i < items.len() {
+        let h = items[i].hour
+        let b: u64 = if h >= 18 || h < 4 { 0 } else if h >= 9 && h < 18 { 1 } else { 2 }
+        counts[b] = counts[b] + 1
+        thinks[b].push(items[i].thinking)
+        i = i + 1
+    }
+    let ai: u64 = 0
+    while ai < activity.len() {
+        let a = activity[ai]
+        if a.kind == "task_complete" && a.timestamp != "" {
+            if (try std.time.parse_rfc3339(a.timestamp)).ok() is .Some(ts) {
+                let dt = (try std.time.local(ts)).ok() ?? std.time.utc(ts)
+                let h = dt.time.hour.to_u64()
+                let b: u64 = if h >= 18 || h < 4 { 0 } else if h >= 9 && h < 18 { 1 } else { 2 }
+                if a.first is .Some(f) { ttfts[b].push(f) }
+                if a.duration is .Some(d) { walls[b].push(d) }
+            }
+        }
+        ai = ai + 1
+    }
+    let labels = ["US Peak (Eve–Late)", "India Daytime", "Off-Peak (Early AM)"]
+    let descs = ["18:00–03:59 IST", "09:00–17:59 IST", "04:00–08:59 IST"]
+    let out = Vec.new<PeakBandStat>()
+    let k: u64 = 0
+    while k < 3 {
+        out.push(PeakBandStat {
+            label: labels[k].clone(),
+            hours_desc: descs[k].clone(),
+            calls: counts[k],
+            ttft_p50_ms: median_u64(ttfts[k]),
+            wall_p50_ms: median_u64(walls[k]),
+            think_p50: median_u64(thinks[k]),
+        })
+        k = k + 1
+    }
+    out
+}
+
+pub struct CodexInsightsArgs {
+    pub samples: Vec<UsageSample>
+    pub rates: Vec<u8>
+    pub activity: Vec<ActivitySample>
+    pub history: HistoryData
+    pub days_csv: HistoryData
+    pub plan_periods: HistoryData
+    pub caps: CapTotals
+    pub plan_name: str
+    pub now: std.time.Timestamp
+}
+
+pub fn build_codex_insights(args: CodexInsightsArgs) -> CodexInsightsBundle needs { std.sys.Clock } {
+    let items = parse_samples(args.samples.view_of(), args.rates.view_of())
+    let now_sec = (args.now.ns / 1000000000).to_u64()
+    let today_str = local_stamp(args.now, "%Y-%m-%d")
+
+    // Coverage day from daily_history.csv or today
+    let cov_day = today_str.clone()
+    let dh = args.days_csv.header.view_of()
+    let d_col = column(dh, "day")
+    if args.days_csv.rows.len() > 0 {
+        let last_d = cell(args.days_csv.rows[args.days_csv.rows.len() - 1].view_of(), d_col)
+        if last_d.len() == 10 { cov_day = last_d }
+    }
+    let cov_date = (try std.time.parse_date(cov_day)).ok() ?? std.time.utc(args.now).date
+
+    let r7_start = std.time.format_date(std.time.add_days(cov_date, -6))
+    let p7_start = std.time.format_date(std.time.add_days(cov_date, -13))
+    let p7_end = std.time.format_date(std.time.add_days(cov_date, -7))
+    let r30_start = std.time.format_date(std.time.add_days(cov_date, -29))
+    let mtd_start = "${cov_day[0..7]}-01"
+    let mtd_date = (try std.time.parse_date(mtd_start)).ok() ?? cov_date
+    let prev_m_end_date = std.time.add_days(mtd_date, -1)
+    let prev_m_end = std.time.format_date(prev_m_end_date)
+    let prev_m_start = "${prev_m_end[0..7]}-01"
+
+    let recent_7d = slice_parsed(items.view_of(), "Last 7 days", r7_start, cov_day, 7)
+    let prior_7d = slice_parsed(items.view_of(), "Prior 7 days", p7_start, p7_end, 7)
+    let rolling_30d = slice_parsed(items.view_of(), "Last 30 days", r30_start, cov_day, 30)
+    let month_mtd = slice_parsed(items.view_of(), "This month", mtd_start, cov_day, cov_date.day.to_u64())
+    let prev_month = slice_parsed(items.view_of(), "Last month", prev_m_start, prev_m_end, prev_m_end_date.day.to_u64())
+    let lifetime = slice_parsed(items.view_of(), "Lifetime", "", "", args.days_csv.rows.len())
+
+    // Live 5h window & hourly blocks
+    let win5h_cut = if now_sec > 18000 { now_sec - 18000 } else { 0 }
+    let l5_calls: u64 = 0
+    let l5_toks: u64 = 0
+    let l5_cost = 0.0
+    let hr_calls = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let hr_toks = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let i: u64 = 0
+    while i < items.len() {
+        let c = items[i]
+        if c.ts_sec >= win5h_cut && c.ts_sec <= now_sec {
+            l5_calls = l5_calls + 1
+            l5_toks = l5_toks + c.total
+            l5_cost = l5_cost + c.cost
+        }
+        let hb = (c.hour / 4) % 6
+        hr_calls[hb] = hr_calls[hb] + 1
+        hr_toks[hb] = hr_toks[hb] + c.total
+        i = i + 1
+    }
+
+    // Historical exhaustions from history.csv (week >= 99.0)
+    let exhaustions: u64 = 0
+    if args.history.valid && args.history.header.len() > 0 {
+        let hh = args.history.header.view_of()
+        let wcol = column(hh, "week")
+        for row in args.history.rows {
+            if (try std.num.parse_f64(cell(row.view_of(), wcol))).ok() is .Some(used) {
+                if used >= 99.0 { exhaustions = exhaustions + 1 }
+            }
+        }
+    }
+    let est_5h_cap = args.caps.short_avg_usd_per_point * 100.0
+    let est_wk_cap = args.caps.week_avg_usd_per_point * 100.0
+    let demand_pct = if est_wk_cap > 0.0 { (recent_7d.cost * 100.0 / est_wk_cap + 0.5).to_u64() } else { 0 }
+    let cap_verdict = if args.caps.week_count < 3 { "Need more cap checks" }
+        else if exhaustions > 0 && demand_pct >= 80 { "Frequently constrained" }
+        else if exhaustions > 0 || demand_pct >= 65 { "Occasionally constrained" }
+        else { "Comfortable at your pace" }
+
+    let capacity = CodexCapacity {
+        plan: clean_label(args.plan_name, "unknown"),
+        short_intervals: args.caps.short_count,
+        week_intervals: args.caps.week_count,
+        est_5h_cap,
+        est_wk_cap,
+        short_per_pt: args.caps.short_avg_usd_per_point,
+        week_per_pt: args.caps.week_avg_usd_per_point,
+        weekly_demand: recent_7d.cost,
+        demand_pct,
+        exhaustions,
+        plan_periods: args.plan_periods.rows.len(),
+        verdict: cap_verdict,
+    }
+
+    let (top_base_models, mixed_tasks) = build_codex_models(items.view_of(), args.activity.view_of(), true, r7_start, est_wk_cap)
+    let (all_variant_models, _m2) = build_codex_models(items.view_of(), args.activity.view_of(), false, r7_start, est_wk_cap)
+    let meter_weeks = build_codex_meter_weeks(args.plan_periods, args.history, items.view_of(), now_sec)
+    let behavior_rows = build_codex_behavior(items.view_of(), args.activity.view_of(), p7_start, r7_start, cov_day)
+    let peak_bands = build_codex_peak_bands(items.view_of(), args.activity.view_of())
+
+    // Overall speed & tool breakdown
+    let all_ttft = Vec.new<u64>()
+    let all_wall = Vec.new<u64>()
+    let turns: u64 = 0
+    let interrupted: u64 = 0
+    let errors: u64 = 0
+    let compactions: u64 = 0
+    let t_counts = Map.new<str, u64>()
+    let t_fails = Map.new<str, u64>()
+    let t_durs = Map.new<str, Vec<u64>>()
+    let total_tools: u64 = 0
+    let total_tfails: u64 = 0
+    for e in args.activity {
+        if e.error { errors = errors + 1 }
+        if e.kind == "task_complete" {
+            turns = turns + 1
+            if e.first is .Some(f) { all_ttft.push(f) }
+            if e.duration is .Some(d) { all_wall.push(d) }
+        } else if e.kind == "task_aborted" || e.kind == "turn_aborted" {
+            interrupted = interrupted + 1
+        } else if e.kind == "Context summary" {
+            compactions = compactions + 1
+        } else {
+            total_tools = total_tools + 1
+            t_counts.insert(e.kind.clone(), (t_counts.lookup(e.kind) ?? 0) + 1)
+            if e.status == "failed" {
+                total_tfails = total_tfails + 1
+                t_fails.insert(e.kind.clone(), (t_fails.lookup(e.kind) ?? 0) + 1)
+            }
+            if e.duration is .Some(d) {
+                let dv = t_durs.remove(e.kind) ?? Vec.new<u64>()
+                dv.push(d)
+                t_durs.insert(e.kind.clone(), dv)
+            }
+        }
+    }
+    let raw_tc = Vec.new<ToolCatStat>()
+    for cat in t_counts.keys_view() {
+        let cnt = t_counts.lookup(cat) ?? 0
+        let fl = t_fails.lookup(cat) ?? 0
+        let dv = t_durs.lookup(cat) ?? Vec.new<u64>()
+        raw_tc.push(ToolCatStat {
+            category: cat.clone(), count: cnt, failures: fl,
+            fail_x10: pct_x10_u64(fl, cnt), median_ms: median_u64(dv),
+        })
+    }
+    let tool_cats = Vec.new<ToolCatStat>()
+    let tc_used = Vec.filled<bool>(raw_tc.len(), false)
+    let tk: u64 = 0
+    while tk < raw_tc.len() {
+        let best: u64 = std.u64.MAX
+        let tj: u64 = 0
+        while tj < raw_tc.len() {
+            if !tc_used[tj] && (best == std.u64.MAX || raw_tc[tj].count > raw_tc[best].count) { best = tj }
+            tj = tj + 1
+        }
+        if best != std.u64.MAX { tc_used[best] = true; tool_cats.push(raw_tc[best].clone()) }
+        tk = tk + 1
+    }
+
+    // 28-day heatmap & daily patterns from daily_history.csv
+    let active_days: u64 = 0
+    let longest_streak: u64 = 0
+    let cur_streak: u64 = 0
+    let busiest_day = ""
+    let busiest_cost = 0.0
+    let cheapest_day = ""
+    let cheapest_cost = 999999999.0
+    let wd_sum = 0.0
+    let wd_cnt: u64 = 0
+    let we_sum = 0.0
+    let we_cnt: u64 = 0
+    let max_tok_28: u64 = 0
+    let n_days = args.days_csv.rows.len()
+    let d_start = if n_days > 28 { n_days - 28 } else { 0 }
+
+    let di: u64 = 0
+    while di < n_days {
+        let r = args.days_csv.rows[di].view_of()
+        let day = cell(r, d_col)
+        let dc = analytics_u64(r, dh, "calls")
+        let dt = analytics_u64(r, dh, "total")
+        let dcost = analytics_f64(r, dh, "cost")
+        if dc > 0 {
+            active_days = active_days + 1
+            cur_streak = cur_streak + 1
+            if cur_streak > longest_streak { longest_streak = cur_streak }
+            if dcost > busiest_cost { busiest_cost = dcost; busiest_day = day.clone() }
+            if dcost > 0.0 && dcost < cheapest_cost { cheapest_cost = dcost; cheapest_day = day.clone() }
+        } else { cur_streak = 0 }
+        if (try std.time.parse_date(day)).ok() is .Some(dd) {
+            let is_we = match std.time.weekday(dd) {
+                .Sat => true,
+                .Sun => true,
+                _ => false,
+            }
+            if is_we { we_sum = we_sum + dcost; we_cnt = we_cnt + 1 }
+            else { wd_sum = wd_sum + dcost; wd_cnt = wd_cnt + 1 }
+        }
+        if di >= d_start && dt > max_tok_28 { max_tok_28 = dt }
+        di = di + 1
+    }
+    if cheapest_cost > 900000000.0 { cheapest_cost = 0.0 }
+
+    let heatmap_28d = Vec.new<DayHeatCell>()
+    let hi = d_start
+    while hi < n_days {
+        let r = args.days_csv.rows[hi].view_of()
+        let day = cell(r, d_col)
+        let dc = analytics_u64(r, dh, "calls")
+        let dt = analytics_u64(r, dh, "total")
+        let dcost = analytics_f64(r, dh, "cost")
+        let lvl: u64 = if dt == 0 { 0 }
+            else if max_tok_28 == 0 { 1 }
+            else {
+                let p = (dt * 100) / max_tok_28
+                if p >= 75 { 4 } else if p >= 45 { 3 } else if p >= 15 { 2 } else { 1 }
+            }
+        heatmap_28d.push(DayHeatCell { day, tokens: dt, cost: dcost, calls: dc, level: lvl })
+        hi = hi + 1
+    }
+
+    let hr_labels = ["00–04", "04–08", "08–12", "12–16", "16–20", "20–24"]
+    let hour_blocks = Vec.new<HourBlockStat>()
+    let hbi: u64 = 0
+    while hbi < 6 {
+        hour_blocks.push(HourBlockStat { label: hr_labels[hbi].clone(), calls: hr_calls[hbi], tokens: hr_toks[hbi] })
+        hbi = hbi + 1
+    }
+
+    // Automatic factual "What changed?" highlights
+    let highlights = Vec.new<str>()
+    if prior_7d.total_tokens > 0 {
+        let t_neg = recent_7d.total_tokens < prior_7d.total_tokens
+        let t_diff = if t_neg { prior_7d.total_tokens - recent_7d.total_tokens } else { recent_7d.total_tokens - prior_7d.total_tokens }
+        let t_pct = pct_x10_u64(t_diff, prior_7d.total_tokens)
+        let t_dir = if t_neg { "down" } else { "up" }
+        let c_neg = recent_7d.cost < prior_7d.cost
+        let c_diff = if c_neg { prior_7d.cost - recent_7d.cost } else { recent_7d.cost - prior_7d.cost }
+        let c_pct = if prior_7d.cost > 0.0 { (c_diff * 1000.0 / prior_7d.cost + 0.5).to_u64() } else { 0 }
+        let c_dir = if c_neg { "down" } else { "up" }
+        highlights.push("7-day tokens ${t_dir} ${fmt_pct_x10(t_pct)} while API-equivalent value went ${c_dir} ${fmt_pct_x10(c_pct)} (${money(prior_7d.cost)} → ${money(recent_7d.cost)}).")
+    }
+    if recent_7d.calls > 0 && prior_7d.calls > 0 {
+        highlights.push("Cache reuse moved from ${fmt_pct_x10(prior_7d.cache_hit_x10)} to ${fmt_pct_x10(recent_7d.cache_hit_x10)}, saving ${money(recent_7d.cache_saved)} in the last 7 days.")
+    }
+    if top_base_models.len() >= 2 && lifetime.calls > 0 {
+        let m0 = top_base_models[0]
+        let m1 = top_base_models[1]
+        highlights.push("Top models by calls: ${m0.name} (${fmt_pct_x10(pct_x10_u64(m0.calls, lifetime.calls))}) and ${m1.name} (${fmt_pct_x10(pct_x10_u64(m1.calls, lifetime.calls))}).")
+    }
+    if behavior_rows.len() > 0 {
+        let br = behavior_rows[0]
+        highlights.push("Behavior check on ${br.model_name}: ${br.verdict} (${br.matched_pct}% workload-matched across ${br.recent_calls} recent calls).")
+    }
+
+    CodexInsightsBundle {
+        coverage_day: cov_day,
+        recent_7d, prior_7d, rolling_30d, month_mtd, prev_month, lifetime,
+        live_5h_calls: l5_calls, live_5h_tokens: l5_toks, live_5h_cost: l5_cost, live_5h_stamp: fmt_epoch_short(now_sec),
+        top_base_models, all_variant_models, mixed_tasks,
+        meter_weeks, behavior_rows, peak_bands, heatmap_28d, hour_blocks,
+        active_days, longest_streak, busiest_day, busiest_day_cost: busiest_cost,
+        cheapest_day, cheapest_day_cost: cheapest_cost,
+        weekday_avg_cost: if wd_cnt > 0 { wd_sum / wd_cnt.to_f64() } else { 0.0 },
+        weekend_avg_cost: if we_cnt > 0 { we_sum / we_cnt.to_f64() } else { 0.0 },
+        overall_ttft_p50_ms: median_u64(all_ttft),
+        overall_ttft_p95_ms: percentile_u64(all_ttft, 95),
+        overall_wall_p50_ms: median_u64(all_wall),
+        overall_wall_p95_ms: percentile_u64(all_wall, 95),
+        overall_turns: turns, interrupted, errors, compactions,
+        tool_cats, total_tools, total_tool_failures: total_tfails,
+        capacity, highlights,
+    }
+}
+
+test "codex post-compaction zero-input token_count is accepted as duplicate without error" {
+    let hdr = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"c1\",\"originator\":\"codex_exec\"}}\n"
+    let first = "{\"timestamp\":\"2026-12-27T10:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":2,\"total_tokens\":110},\"last_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":2,\"total_tokens\":110}}}}\n"
+    let compact = "{\"timestamp\":\"2026-12-27T10:01:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":100,\"cached_input_tokens\":20,\"output_tokens\":10,\"reasoning_output_tokens\":2,\"total_tokens\":110},\"last_token_usage\":{\"input_tokens\":0,\"cached_input_tokens\":0,\"output_tokens\":0,\"reasoning_output_tokens\":0,\"total_tokens\":19465}}}}\n"
+    let t = new_scan_totals()
+    scan_rollout("${hdr}${first}${compact}", mut t)
+    assert t.calls == 1
+    assert t.invalid_events == 0
+    assert t.mismatches == 0
+}

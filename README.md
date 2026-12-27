@@ -1,6 +1,6 @@
 # Codex-usage
 
-A tiny, fast **Codex CLI (`codex`)** usage tracker and mobile dashboard written in **Native Blood** (`v1.0.0`) for **Android Termux**, published straight to **GitHub Pages**.
+A tiny, fast **Codex CLI (`codex`)** usage analytics tracker and mobile dashboard written in **Native Blood** (`v1.0.0`) for **Android Termux**, published straight to **GitHub Pages**.
 
 ---
 
@@ -17,19 +17,16 @@ Then open your **GitHub Pages** dashboard in Chrome:
 
 That’s the whole workflow. Under the hood, `codex-publish` does everything for you:
 
-1. Scans local Codex rollout logs (`~/.codex/sessions` and `archived_sessions`) read-only, deduplicating copied events and verifying counts against `state_5.sqlite` when present.
-2. Checks live Codex quota via `codex app-server` and decimal plan history via `curl` *(falls back to saved CSVs if offline)*.
-3. Computes lifetime totals, daily spend, 7-day trend, cache hit %, top 8 models by API value, comparable quota intervals, 5-hour median/p95/peak, call-token p50/p95, prompt bands, and turn/tool timing.
+1. Scans local Codex rollout logs (`~/.codex/sessions` and `archived_sessions`) read-only, deduplicating copied events, handling post-compaction snapshots cleanly, and verifying counts against `state_5.sqlite` when present.
+2. Checks live Codex quota via `codex app-server` and decimal plan history via `curl` in the background to keep weekly meter boundaries and cap intervals updated *(falls back to saved CSVs if offline)*.
+3. Computes token composition, 5h/weekly/monthly API-equivalent value, unbiased Top 3 & All Models stats (all observed models counted, never truncated), single-model task costs, meter-aligned weekly comparisons, workload-adjusted behavior change signals, IST on-peak vs. off-peak latency, 28-day heatmap, tool reliability, and practical subscription capacity.
 4. Updates local history CSVs and the top summary of `FINDINGS.md` *(keeps any notes below `<!-- end automatic summary -->` untouched)*.
-5. Builds the **Daybreak** mobile dashboard with no JavaScript. Home shows the last seven recorded days of estimated API value, the change from the prior week, two quota rings, and the peak day. Tap **Quota**, **Daily**, **Models**, or **Speed** for details. **All** shows the complete report. The half-circle button switches between light and dark themes. The report includes
-   - **Lifetime Overview** — API value, cache saved, tokens, calls, days, today on this phone
-   - **Live Quota** — 5-hour and weekly remaining bars, UTC reset times, plan, reset credits, bonus refills
-   - **Daily Spend** — 14-day bar chart with 7d / 14d / 30d totals. The chart and comparison use saved daily history when available, so a partial scan can show a different date for the latest recorded day than the latest quota check
-   - **7-Day Trend** — recent 7 days vs. prior 7 days (spend, delta, calls, cache hit %, tokens)
-   - **Cache & Model Mix** — cache hit %, daily averages, top 8 models sorted by API value
-   - **Quota Windows** — comparable 5-hour/weekly intervals and average value per point
-   - **5-Hour Usage & Call Size** — latest, median (p50), p95, peak, call tokens, and 2×2 prompt-size bands
-   - **Speed & Tools** — median first-token delay, whole-turn timing, and tool action counts
+5. Builds the zero-JS **Daybreak Insights** mobile dashboard with 5 bottom tabs (**Overview · Value · Compare · Weeks · More**), 10 full views, light & dark themes, and **no current remaining-quota balance**:
+   - **Overview** — 7-day token hero, stacked token & output/thinking bars, cache hit & thinking share tiles, Top 3 model share, 5 key metrics (API value, cache saved, tasks, tokens/task, value/task), automatic "What Changed?" highlights, and collapsible lifetime totals
+   - **API Value** — 5-hour (latest + p50/p95/peak), weekly meter, monthly (rolling 30d / MTD / last month), and lifetime API-equivalent value & cache discount
+   - **Compare** — Unbiased side-by-side Top 3 models across calls, tokens, tasks, API value, cost/task, cache, thinking, TTFT, output tok/s, tool calls/failures, practical weekly headroom, and expandable reasoning-effort breakdown
+   - **Meter Weeks** — Past week vs. new week aligned to your Codex weekly meter resets (including matched elapsed hours), plus separate 7-day calendar comparison
+   - **More** opens 6 deeper views: **All Models**, **Behavior Changes** (workload-adjusted shifts + IST on-peak vs. off-peak), **Daily Activity** (28-day heatmap, 14-day bars, hourly IST blocks), **Cache & Efficiency**, **Speed & Tools**, **Subscription Capacity** ("practically unlimited?" check), and **Full Report (All)**
 6. Strictly sanitizes `examples/` (column allowlists + blocked private/payment terms) and pushes `index.html` + `examples/` to GitHub Pages.
 
 ---
@@ -39,18 +36,19 @@ That’s the whole workflow. Under the hood, `codex-publish` does everything for
 ```text
 codex-publish               Single entry-point command (resolves symlinks)
 blood/
-  package.blood             Package manifest (v1.0.0, 7 batches)
+  package.blood             Package manifest (v1.0.0, 8 batches)
   csv.blood                 Single RFC-4180 CSV reader, file I/O & formatters
   privacy.blood             Allowlists, blocked-term filter & staged export
   scanner.blood             Rollout scanner, tokens, events, timing & rates.json pricing
   analyze.blood             Totals, daily breakdown, 7-day trend, 5h stats & resets
   account.blood             Live quota, plan history & cap intervals
-  dashboard.blood           Daybreak HTML renderer (5 bottom tabs, All, light and dark themes)
+  insights.blood            Models, tasks, meter weeks, behavior shifts, peak/off-peak & capacity
+  dashboard.blood           Daybreak Insights zero-JS HTML renderer (10 views, light & dark)
   main.blood                Single codex-publish runner
 rates.json                  Reference API pricing
 fixtures/                   Synthetic rollout test fixtures
 DATA_SOURCES.md             Plain-language guide to data sources & privacy
-scripts/check.sh            Shell, privacy, binary guard, HTML & Blood checks
+scripts/check.sh            Shell, privacy, binary guard, zero-JS HTML & Blood checks
 .githooks/pre-commit        Runs scripts/check.sh --staged
 .github/workflows/ci.yml    Runs scripts/check.sh on push and pull requests
 index.html                  Live GitHub Pages dashboard (generated by Blood)

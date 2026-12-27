@@ -214,6 +214,23 @@ fn read_usage_event(data: [u8]) -> Option<UsageEvent> fails { std.json.Bad } {
             cache_writes: last.u64_or("cache_write_input_tokens", 0)?,
             reasoning_recorded: last.get_field("reasoning_output_tokens")?.is_some(),
         }),
+        (.None, .Some(t)) => {
+            // Post-compaction token_count events emit input=0, output=0, total=compacted_ctx
+            // with unchanged cumulative total_token_usage. Treat as zero-delta snapshot.
+            let li = last.u64_or("input_tokens", 1)?
+            let lo = last.u64_or("output_tokens", 1)?
+            let lt = last.u64_or("total_tokens", 0)?
+            if li == 0 && lo == 0 && lt > 0 {
+                .Some(UsageEvent {
+                    cumulative: t,
+                    last: zero_tokens(),
+                    cache_writes: 0,
+                    reasoning_recorded: false,
+                })
+            } else {
+                .None
+            }
+        }
         _ => .None,
     }
 }
@@ -245,6 +262,9 @@ pub fn reconcile_usage(event: UsageEvent, previous: TokenCounts, first_fork_even
 pub struct ActivitySample {
     pub kind: str
     pub model: str
+    pub base_model: str
+    pub timestamp: str
+    pub turn_number: u64
     pub duration: Option<u64>
     pub first: Option<u64>
     pub status: str
@@ -283,7 +303,7 @@ pub fn read_activity(p: std.json.Cursor, kind: str, model: str, effort: str) -> 
             (try err.as_null()).is_err()
         } else { false }
         return .Some(ActivitySample {
-            kind: kind.clone(), model: "${name} · ${level}", duration, first, status: "", error: has_error,
+            kind: kind.clone(), model: "${name} · ${level}", base_model: name, timestamp: "", turn_number: 0, duration, first, status: "", error: has_error,
         })
     }
     if kind != "item_completed" { return .None }
@@ -311,7 +331,7 @@ pub fn read_activity(p: std.json.Cursor, kind: str, model: str, effort: str) -> 
         _ => "other",
     }
     .Some(ActivitySample {
-        kind: group, model: "${name} · ${level}", status,
+        kind: group, model: "${name} · ${level}", base_model: name, timestamp: "", turn_number: 0, status,
         duration: between_ms(json_opt_u64(p, "started_at_ms"), json_opt_u64(p, "completed_at_ms"), 1),
         first: .None, error: false,
     })
@@ -633,7 +653,13 @@ pub fn scan_rollout(data: str, mut totals: ScanTotals) {
                     let turn_id = optional_text(p, "turn_id")
                     let identity = if (try p.field("item")).ok() is .Some(item) { optional_text(item, "id") } else { "" }
                     let key = "${session}:${event_kind}:${stamp}:${turn_id}:${identity}"
-                    if totals.seen_activity.insert(key) { totals.activity.push(event) }
+                    if totals.seen_activity.insert(key) {
+                        let ev = event
+                        ev.timestamp = stamp
+                        let effective_turn = if turn_id != "" { turn_id } else { active_turn.clone() }
+                        ev.turn_number = turn_number(mut totals.turns, session, effective_turn)
+                        totals.activity.push(ev)
+                    }
                 }
             }
         }

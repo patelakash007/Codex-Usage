@@ -8,6 +8,7 @@ Package {
         Batch { name: "scanner", marks: [.Early], include: ["scanner.blood"] }
         Batch { name: "analyze", marks: [.Early], include: ["analyze.blood"] }
         Batch { name: "account", marks: [.Early], include: ["account.blood"] }
+        Batch { name: "insights", marks: [.Early], include: ["insights.blood"] }
         Batch { name: "dashboard", include: ["dashboard.blood"] }
         Batch { name: "main", include: ["main.blood"] }
     ]

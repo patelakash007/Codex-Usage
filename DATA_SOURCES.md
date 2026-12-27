@@ -9,7 +9,7 @@ A plain-language guide to where `Codex-usage` gets its numbers and what stays on
 | `~/.codex/sessions/rollout-*.jsonl` | Event types, token counts, model/effort names, timestamps, and timing metadata | Counts your phone's AI calls, tokens, cache reuse, and turn/tool timing |
 | `~/.codex/archived_sessions/rollout-*.jsonl` | Same fields as active sessions | Includes archived work without double-counting copied events |
 | `~/.codex/state_5.sqlite` *(optional)* | Read-only `threads.id`, `tokens_used`, and `originator` | Flags count mismatches against Codex's own index |
-| `codex app-server` | Live 5-hour/weekly quota %, reset times, plan type, and reset credits | Powers the **Live Quota** card |
+| `codex app-server` | Live 5-hour/weekly quota %, reset times, plan type, and reset credits | Keeps weekly meter boundaries and capacity history accurate (remaining balance is not displayed) |
 | `curl` plan limit history | Decimal account quota history (`days=7`) | Saves plan-period history across checks (kept local) |
 | `rates.json` | Manual per-million token prices (including long-input tiers) | Estimates API value and cache savings; unpriced calls stay visible |
 
