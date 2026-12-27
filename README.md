@@ -1,6 +1,6 @@
 # Codex-usage
 
-A tiny, fast **Codex CLI (`codex`)** usage tracker and mobile dashboard written in **Native Blood** (`v1.0.0`) for **Android Termux**, published to **GitHub Pages**.
+A tiny, fast **Codex CLI (`codex`)** usage tracker and mobile dashboard written in **Native Blood** (`v1.0.0`) for **Android Termux**, published straight to **GitHub Pages**.
 
 ---
 
@@ -14,22 +14,22 @@ codex-publish
 
 Then open your **GitHub Pages** dashboard in Chrome (light and dark mode work automatically, zero JavaScript).
 
-Under the hood, `codex-publish` does everything for you:
+That’s the whole workflow. Under the hood, `codex-publish` does everything for you:
 
-1. Scans local Codex rollout logs (`~/.codex/sessions` and `archived_sessions`) read-only, deduplicating copied events and checking `state_5.sqlite` when available.
-2. Checks live Codex quota via `codex app-server` and decimal plan history via `curl` *(falls back to saved CSV history if offline)*.
-3. Computes lifetime totals, daily spend, 7-day trend, cache hit %, model mix, comparable quota intervals, 5-hour median/p95/peak, call-token p50/p95, prompt bands, and turn/tool timing.
+1. Scans local Codex rollout logs (`~/.codex/sessions` and `archived_sessions`) read-only, deduplicating copied events and verifying counts against `state_5.sqlite` when present.
+2. Checks live Codex quota via `codex app-server` and decimal plan history via `curl` *(falls back to saved CSVs if offline)*.
+3. Computes lifetime totals, daily spend, 7-day trend, cache hit %, top models, comparable quota intervals, 5-hour median/p95/peak, call-token p50/p95, prompt bands, and turn/tool timing.
 4. Updates local history CSVs and the top summary of `FINDINGS.md` *(keeps any notes below `<!-- end automatic summary -->` untouched)*.
-5. Builds the zero-JS mobile **`index.html`** dashboard with all cards visible:
-   - **Lifetime Overview** — API value, cache saved, tokens, calls, days, today
-   - **Live Quota** — 5-hour and weekly remaining bars, reset times, plan, bonus refills
+5. Builds the full **`index.html`** dashboard with all **8 cards** visible:
+   - **Lifetime Overview** — API value, cache saved, tokens, calls, days, today on this phone
+   - **Live Quota** — 5-hour and weekly remaining bars, UTC reset times, plan, bonus refills
    - **Daily Spend** — 14-day bar chart (including `$0.00` days) with 7d / 14d / 30d totals
    - **7-Day Trend** — recent 7 days vs. prior 7 days (spend, delta, calls, cache hit %, tokens)
    - **Cache & Model Mix** — cache hit %, daily averages, top models by API value
    - **Quota Windows** — comparable 5-hour/weekly intervals and average value per point
    - **5-Hour Usage & Call Size** — latest, median (p50), p95, peak, and prompt-size bands
    - **Speed & Tools** — median first-token delay, whole-turn timing, and tool action counts
-6. Strictly sanitizes `examples/` (column allowlists + blocked private/payment terms) and commits & pushes `index.html` + `examples/` to GitHub Pages when `origin` is configured.
+6. Strictly sanitizes `examples/` (column allowlists + blocked private/payment terms) and pushes `index.html` + `examples/` to GitHub Pages when `origin` is configured.
 
 ---
 
@@ -48,6 +48,7 @@ blood/
   main.blood                Single codex-publish runner
 rates.json                  Reference API pricing
 fixtures/                   Synthetic rollout test fixtures
+DATA_SOURCES.md             Plain-language guide to data sources & privacy
 scripts/check.sh            Shell, privacy, binary guard, HTML & Blood checks
 .githooks/pre-commit        Runs scripts/check.sh --staged
 .github/workflows/ci.yml    Runs scripts/check.sh on push and pull requests
@@ -56,13 +57,15 @@ examples/                   Sanitized sample CSVs & summary
 ```
 
 ### Kept Local (Never Committed)
-Raw usage logs, `history.csv`, `daily_history.csv`, `cap_history.csv`, `plan_history.csv`, `plan_breakdown.csv`, `account_daily.csv`, `account_history.json`, `allowance_estimates.csv`, `FINDINGS.md`, `archive/`, and the compiled `blood/codex_usage` binary.
+Raw rollout logs, `history.csv`, `daily_history.csv`, `cap_history.csv`, `plan_history.csv`, `plan_breakdown.csv`, `account_daily.csv`, `account_history.json`, `allowance_estimates.csv`, `FINDINGS.md`, `archive/`, and the compiled `blood/codex_usage` binary.
 
 ---
 
 ## Build & Verify on Termux
 
 ```sh
+export BLOOD_CC="$(command -v clang)"
+
 cd blood
 blood lint       # ok: 0 lint findings
 blood check      # ok: check
