@@ -1,23 +1,27 @@
-# Only ship source, documentation and deliberately synthetic fixtures.
+# Keep local reports, raw data, and compiled binaries out of Git.
 /*
 !/.gitignore
+!/.githooks/
+!/.github/
 !/AGENTS.md
 !/README.md
 !/DATA_SOURCES.md
-!/RETESTS.md
+!/LICENSE
+!/codex-publish
 !/index.html
-!/*.py
-!/codex-watch
 !/rates.json
-!/style.css
-!/mascot.svg
+!/blood/
+/blood/*
+!/blood/package.blood
+!/blood/*.blood
+!/scripts/
+!/scripts/check.sh
 !/fixtures/
 /fixtures/*
 !/fixtures/rollout-0.174.jsonl
 !/fixtures/rollout-0.179.jsonl
 !/examples/
 /examples/*
-!/examples/report.html
 !/examples/FINDINGS.md
 !/examples/history.csv
 !/examples/daily_history.csv

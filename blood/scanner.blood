@@ -1,0 +1,759 @@
+namespace codex_usage
+
+// Token counts, reference pricing, rollout event reconciliation, activity timing,
+// quota meter parsing, and read-only rollout scanner for Codex CLI logs.
+// IDs are used strictly in memory for de-duplication and linking; prompts, replies,
+// tool arguments, and raw IDs are never returned or stored in outputs.
+
+// ---------------------------------------------------------------------------
+// Quota window & meter types (shared by scanner, analyze, account, dashboard)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct Window {
+    pub used: f64
+    pub reset: u64
+    pub minutes: u64
+}
+
+pub struct Meter {
+    pub plan: str
+    pub short: Option<Window>
+    pub week: Option<Window>
+    pub reset_credits: Option<u64>
+    pub live: bool
+    pub measured: str
+    pub scope: str
+    pub plan_reply: str
+    pub usage_reply: str
+}
+
+pub fn empty_meter() -> Meter {
+    Meter {
+        plan: "unknown", short: .None, week: .None, reset_credits: .None,
+        live: false, measured: "", scope: "", plan_reply: "", usage_reply: "",
+    }
+}
+
+fn parse_window(c: std.json.Cursor) -> Option<Window> fails { std.json.Bad } {
+    let used = c.opt_f64("usedPercent")? ?? (c.opt_f64("used_percent")? ?? -1.0)
+    let reset = c.opt_u64("resetsAt")? ?? (c.opt_u64("resets_at")? ?? 0)
+    let minutes = c.opt_u64("windowDurationMins")? ?? (c.opt_u64("window_minutes")? ?? 0)
+    if used >= 0.0 && used <= 100.0 && reset > 0 && reset < 9223372036 && (minutes == 300 || minutes == 10080) {
+        .Some(Window { used, reset, minutes })
+    } else { .None }
+}
+
+pub fn parse_meter(c: std.json.Cursor) -> Meter {
+    let meter = empty_meter()
+    let limit = ((try c.opt_str("limitId")).ok() ?? .None) ??
+        (((try c.opt_str("limit_id")).ok() ?? .None) ?? "codex")
+    if limit != "codex" { return meter }
+    let plan = ((try c.opt_str("planType")).ok() ?? .None) ??
+        (((try c.opt_str("plan_type")).ok() ?? .None) ?? "unknown")
+    meter.plan = clean_label(plan, "unknown")
+    let slots: Vec<str> = ["primary", "secondary"]
+    for key in slots {
+        if (try c.get_field(key)).ok() is .Some(.Some(slot)) {
+            if (try parse_window(slot)).ok() is .Some(.Some(w)) {
+                if w.minutes == 300 {
+                    if meter.short.is_some() { return empty_meter() }
+                    meter.short = .Some(w)
+                } else {
+                    if meter.week.is_some() { return empty_meter() }
+                    meter.week = .Some(w)
+                }
+            }
+        }
+    }
+    meter
+}
+
+// ---------------------------------------------------------------------------
+// Token counts & deltas
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct TokenCounts {
+    pub input: u64
+    pub cached: u64
+    pub output: u64
+    pub reasoning: u64
+    pub total: u64
+}
+
+pub fn zero_tokens() -> TokenCounts {
+    TokenCounts { input: 0, cached: 0, output: 0, reasoning: 0, total: 0 }
+}
+
+pub fn valid_tokens(t: TokenCounts) -> bool {
+    t.cached <= t.input && t.reasoning <= t.output &&
+        t.total >= t.input && t.total - t.input == t.output
+}
+
+pub fn same_tokens(a: TokenCounts, b: TokenCounts) -> bool {
+    a.input == b.input && a.cached == b.cached && a.output == b.output &&
+        a.reasoning == b.reasoning && a.total == b.total
+}
+
+pub fn covers_tokens(current: TokenCounts, previous: TokenCounts) -> bool {
+    current.input >= previous.input && current.cached >= previous.cached &&
+        current.output >= previous.output && current.reasoning >= previous.reasoning &&
+        current.total >= previous.total
+}
+
+pub fn token_delta(current: TokenCounts, previous: TokenCounts) -> Option<TokenCounts> {
+    if !covers_tokens(current, previous) { return .None }
+    let diff = TokenCounts {
+        input: current.input - previous.input,
+        cached: current.cached - previous.cached,
+        output: current.output - previous.output,
+        reasoning: current.reasoning - previous.reasoning,
+        total: current.total - previous.total,
+    }
+    if valid_tokens(diff) { .Some(diff) } else { .None }
+}
+
+pub fn parse_token_counts(c: std.json.Cursor) -> Option<TokenCounts> {
+    match (try read_token_counts(c)).ok() {
+        .Some(value) => if valid_tokens(value) { .Some(value) } else { .None },
+        .None => .None,
+    }
+}
+
+fn read_token_counts(c: std.json.Cursor) -> TokenCounts fails { std.json.Bad } {
+    TokenCounts {
+        input: c.field("input_tokens")?.as_u64()?,
+        cached: c.u64_or("cached_input_tokens", 0)?,
+        output: c.field("output_tokens")?.as_u64()?,
+        reasoning: c.u64_or("reasoning_output_tokens", 0)?,
+        total: c.field("total_tokens")?.as_u64()?,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reference pricing (loaded from dated rates.json)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+pub struct ReferencePrice {
+    pub fresh: f64
+    pub cached: f64
+    pub output: f64
+}
+
+pub fn model_price(data: [u8], model: str, input: u64, cache_writes: u64) -> Option<ReferencePrice> {
+    if cache_writes > 0 { return .None }
+    (try read_model_price(data, model, input)).ok()
+}
+
+fn read_model_price(data: [u8], model: str, input: u64) -> ReferencePrice fails { std.json.Bad } {
+    let root = std.json.Cursor.new(data)
+    let threshold = root.field("long_threshold")?.as_u64()?
+    let group = if input > threshold { "long_models" } else { "models" }
+    let price = root.field(group)?.field(model)?
+    ReferencePrice {
+        fresh: price.index(0)?.as_f64()?,
+        cached: price.index(1)?.as_f64()?,
+        output: price.index(2)?.as_f64()?,
+    }
+}
+
+fn rate_micro_usd(value: f64) -> u64 {
+    if value <= 0.0 { 0 } else { (value * 1000000.0 + 0.5).to_u64() }
+}
+
+pub fn token_value_micro_usd(tokens: u64, price_per_million: f64) -> u64 {
+    let rate = rate_micro_usd(price_per_million)
+    (tokens / 1000000) * rate + ((tokens % 1000000) * rate + 500000) / 1000000
+}
+
+pub fn token_cost(t: TokenCounts, p: ReferencePrice) -> f64 {
+    let fresh = token_value_micro_usd(t.input - t.cached, p.fresh)
+    let cached = token_value_micro_usd(t.cached, p.cached)
+    let output = token_value_micro_usd(t.output, p.output)
+    (fresh + cached + output).to_f64() / 1000000.0
+}
+
+// ---------------------------------------------------------------------------
+// Usage event parsing & reconciliation
+// ---------------------------------------------------------------------------
+
+pub struct UsageEvent {
+    pub cumulative: TokenCounts
+    pub last: TokenCounts
+    pub cache_writes: u64
+    pub reasoning_recorded: bool
+}
+
+@derive(Copy)
+pub struct Reconciled {
+    pub tokens: TokenCounts
+    pub duplicate: bool
+    pub mismatch: bool
+}
+
+pub fn parse_usage_event(data: [u8]) -> Option<UsageEvent> {
+    (try read_usage_event(data)).ok() ?? .None
+}
+
+fn read_usage_event(data: [u8]) -> Option<UsageEvent> fails { std.json.Bad } {
+    let _validated = std.json.Doc.parse_bytes(data)?
+    let root = std.json.Cursor.new(data)
+    if root.str_or("type", "")? != "event_msg" { return .None }
+    let payload = root.field("payload")?
+    if payload.str_or("type", "")? != "token_count" { return .None }
+    let info = payload.field("info")?
+    let last = info.field("last_token_usage")?
+    let last_counts = parse_token_counts(last)
+    let total_counts = parse_token_counts(info.field("total_token_usage")?)
+    match (last_counts, total_counts) {
+        (.Some(l), .Some(t)) => .Some(UsageEvent {
+            cumulative: t,
+            last: l,
+            cache_writes: last.u64_or("cache_write_input_tokens", 0)?,
+            reasoning_recorded: last.get_field("reasoning_output_tokens")?.is_some(),
+        }),
+        _ => .None,
+    }
+}
+
+pub fn reconcile_usage(event: UsageEvent, previous: TokenCounts, first_fork_event: bool) -> Reconciled {
+    if same_tokens(event.cumulative, previous) {
+        return Reconciled { tokens: zero_tokens(), duplicate: true, mismatch: false }
+    }
+    if first_fork_event && same_tokens(previous, zero_tokens()) &&
+        covers_tokens(event.cumulative, event.last) {
+        return Reconciled { tokens: event.last, duplicate: false, mismatch: false }
+    }
+    match token_delta(event.cumulative, previous) {
+        .Some(delta) => {
+            if same_tokens(delta, event.last) {
+                Reconciled { tokens: delta, duplicate: false, mismatch: false }
+            } else {
+                Reconciled { tokens: event.last, duplicate: false, mismatch: true }
+            }
+        }
+        .None => Reconciled { tokens: event.last, duplicate: false, mismatch: true },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Activity & tool timing samples
+// ---------------------------------------------------------------------------
+
+pub struct ActivitySample {
+    pub kind: str
+    pub model: str
+    pub duration: Option<u64>
+    pub first: Option<u64>
+    pub status: str
+    pub error: bool
+}
+
+fn json_opt_u64(c: std.json.Cursor, key: str) -> Option<u64> {
+    (try c.opt_u64(key)).ok() ?? .None
+}
+
+fn optional_text(c: std.json.Cursor, field: str) -> str {
+    ((try c.opt_str(field)).ok() ?? .None) ?? ""
+}
+
+fn between_ms(start: Option<u64>, finish: Option<u64>, scale: u64) -> Option<u64> {
+    if start is .Some(a) && finish is .Some(b) {
+        if b >= a && b - a <= 2678400000 / scale { return .Some((b - a) * scale) }
+    }
+    .None
+}
+
+pub fn read_activity(p: std.json.Cursor, kind: str, model: str, effort: str) -> Option<ActivitySample> {
+    let name = clean_label(model, "unknown")
+    let level = clean_label(effort, "unspecified")
+    if kind == "task_complete" || kind == "task_aborted" || kind == "turn_aborted" {
+        let elapsed = between_ms(json_opt_u64(p, "started_at"), json_opt_u64(p, "completed_at"), 1000)
+        let duration = elapsed
+        if json_opt_u64(p, "duration_ms") is .Some(d) {
+            duration = if elapsed.is_some() && d <= 2678400000 { .Some(d) } else { .None }
+        }
+        let first: Option<u64> = .None
+        if duration is .Some(d) && json_opt_u64(p, "time_to_first_token_ms") is .Some(f) {
+            if f <= d { first = .Some(f) }
+        }
+        let has_error = if ((try p.opt_field("error")).ok() ?? .None) is .Some(err) {
+            (try err.as_null()).is_err()
+        } else { false }
+        return .Some(ActivitySample {
+            kind: kind.clone(), model: "${name} · ${level}", duration, first, status: "", error: has_error,
+        })
+    }
+    if kind != "item_completed" { return .None }
+    let .Some(item) = (try p.field("item")).ok() else { return .None }
+    let item_type = optional_text(item, "type")
+    let group = match item_type {
+        "CommandExecution" => "Terminal",
+        "FileChange" => "Edit or write",
+        "ImageView" => "Read or search",
+        "McpToolCall" => "MCP",
+        "Extension" => "Extension",
+        "CollabAgentToolCall" => "Helper",
+        "SubAgentActivity" => "Helper",
+        "ContextCompaction" => "Context summary",
+        _ => "",
+    }
+    if group == "" { return .None }
+    let raw_status = optional_text(item, "status")
+    let status = match raw_status {
+        "" => "completed",
+        "completed" => "completed",
+        "failed" => "failed",
+        "declined" => "declined",
+        "cancelled" => "cancelled",
+        _ => "other",
+    }
+    .Some(ActivitySample {
+        kind: group, model: "${name} · ${level}", status,
+        duration: between_ms(json_opt_u64(p, "started_at_ms"), json_opt_u64(p, "completed_at_ms"), 1),
+        first: .None, error: false,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Rollout scanner
+// ---------------------------------------------------------------------------
+
+pub struct UsageSample {
+    pub timestamp: str
+    pub session_number: u64
+    pub chat_number: u64 = 0
+    pub request_number: u64 = 0
+    pub user_linked: bool = false
+    pub complete: bool = false
+    pub source: str
+    pub model: str
+    pub effort: str
+    pub tokens: TokenCounts
+    pub cache_writes: u64
+    pub reasoning_recorded: bool
+}
+
+struct EventLink {
+    session: str
+    turn_number: u64
+    root_turn: str
+}
+
+pub struct ScanTotals {
+    seen: std.Set<str>
+    seen_activity: std.Set<str>
+    pub activity: Vec<ActivitySample>
+    session_totals: Map<str, u64>
+    session_numbers: Map<str, u64>
+    excluded: std.Set<str>
+    turns: Map<str, u64>
+    parents: Map<str, str>
+    users: std.Set<u64>
+    completed: std.Set<u64>
+    aborted: std.Set<u64>
+    links: Vec<EventLink>
+    pub samples: Vec<UsageSample>
+    pub calls: u64
+    pub files_scanned: u64
+    pub supported_sessions: u64
+    pub excluded_sessions: u64
+    pub input: u64
+    pub cached: u64
+    pub output: u64
+    pub reasoning: u64
+    pub total: u64
+    pub mismatches: u64
+    pub rejected_forks: u64
+    pub invalid_events: u64
+    pub unreadable_files: u64
+    pub index_mismatches: u64
+    pub saved_meter: Meter
+    meter_timestamp: i64
+}
+
+pub fn new_scan_totals() -> ScanTotals {
+    ScanTotals {
+        seen: std.Set.new<str>(), seen_activity: std.Set.new<str>(), activity: Vec.new<ActivitySample>(),
+        session_totals: Map.new<str, u64>(), session_numbers: Map.new<str, u64>(),
+        excluded: std.Set.new<str>(), turns: Map.new<str, u64>(), parents: Map.new<str, str>(),
+        users: std.Set.new<u64>(), completed: std.Set.new<u64>(), aborted: std.Set.new<u64>(),
+        links: Vec.new<EventLink>(), samples: Vec.new<UsageSample>(), calls: 0, files_scanned: 0,
+        supported_sessions: 0, excluded_sessions: 0, input: 0, cached: 0, output: 0,
+        reasoning: 0, total: 0, mismatches: 0, rejected_forks: 0, invalid_events: 0,
+        unreadable_files: 0, index_mismatches: 0, saved_meter: empty_meter(), meter_timestamp: 0,
+    }
+}
+
+struct SessionHeader {
+    id: str
+    supported: bool
+    source: str
+    parent: str
+    forked: bool
+    boundary: Option<u64>
+}
+
+fn session_header(c: std.json.Cursor) -> SessionHeader fails { std.json.Bad } {
+    let payload = c.field("payload")?
+    let id = payload.field("id")?.as_str()?
+    let origin = optional_text(payload, "originator")
+    let parent = optional_text(payload, "parent_thread_id")
+    let thread_source = optional_text(payload, "thread_source")
+    let source = payload.get_field("source")?
+    let source_name = match source {
+        .Some(s) => (try s.as_str()).ok() ?? "",
+        .None => "",
+    }
+    let subagent = match source {
+        .Some(s) => ((try s.get_field("subagent")).ok() ?? .None).is_some(),
+        .None => false,
+    }
+    let label = if parent != "" || thread_source == "subagent" || subagent { "Subagent / review" }
+        else if origin == "codex-tui" { "Terminal" }
+        else if origin == "codex_exec" { "Scripted CLI" }
+        else if origin == "codex_rc_termux" { "Termux Remote Control" }
+        else if source_name == "cli" { "Terminal" }
+        else if source_name == "exec" { "Scripted CLI" }
+        else { "" }
+    let supported = label != ""
+    let forked = optional_text(payload, "forked_from_id") != ""
+    let boundary = (try payload.opt_u64("subagent_history_start_ordinal")).ok() ?? .None
+    SessionHeader { id, supported, source: label, parent, forked, boundary }
+}
+
+fn turn_key(session: str, id: str) -> str { "${session.len()}:${session}${id}" }
+
+fn turn_number(mut turns: Map<str, u64>, session: str, id: str) -> u64 {
+    if session == "" || id == "" { return 0 }
+    let key = turn_key(session, id)
+    let found = turns.lookup(key) ?? 0
+    if found != 0 { return found }
+    let number = turns.len() + 1
+    turns.insert(key, number)
+    number
+}
+
+fn event_key(id: str, t: TokenCounts) -> str {
+    "${id}:${t.input}:${t.cached}:${t.output}:${t.reasoning}:${t.total}"
+}
+
+pub fn scan_home(home: str, mut totals: ScanTotals) needs { std.sys.Fs } {
+    let roots: Vec<str> = ["${home}/sessions", "${home}/archived_sessions"]
+    let ri: u64 = 0
+    while ri < roots.len() {
+        let root = roots[ri]
+        let exists = (try std.sys.Fs.exists(root)).ok() ?? false
+        if exists {
+            let todo = Vec.new<str>()
+            let paths = Vec.new<str>()
+            todo.push(root.clone())
+            while todo.len() > 0 {
+                let directory = (try todo.pop()).ok() ?? ""
+                let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(directory)
+                match entries {
+                    .Some(list) => {
+                        let j: u64 = 0
+                        while j < list.len() {
+                            let entry = list[j]
+                            let path = "${directory}/${entry.name}"
+                            if entry.kind == .Dir {
+                                todo.push(path)
+                            } else if (entry.kind == .File || entry.kind == .Symlink) && entry.name.starts_with("rollout-") && entry.name.ends_with(".jsonl") {
+                                paths.push(path)
+                            }
+                            j = j + 1
+                        }
+                    }
+                    .None => totals.unreadable_files = totals.unreadable_files + 1,
+                }
+            }
+            paths.sort()
+            let j: u64 = 0
+            while j < paths.len() {
+                let data: Option<str> = try std.sys.Fs.read_text(paths[j])
+                match data {
+                    .Some(text) => { totals.files_scanned = totals.files_scanned + 1; scan_rollout(text, mut totals) },
+                    .None => totals.unreadable_files = totals.unreadable_files + 1,
+                }
+                j = j + 1
+            }
+        }
+        ri = ri + 1
+    }
+}
+
+pub fn link_requests(mut totals: ScanTotals) {
+    let i: u64 = 0
+    while i < totals.links.len() {
+        let link = totals.links[i]
+        let owner = link.session.clone()
+        let hops: u64 = 0
+        while hops < 64 {
+            let .Some(parent) = totals.parents.lookup(owner) else { break }
+            if parent == owner { break }
+            owner = parent
+            hops = hops + 1
+        }
+        if hops < 64 {
+            let root = totals.turns.lookup(turn_key(owner, link.root_turn)) ?? 0
+            totals.samples[i].chat_number = totals.session_numbers.lookup(owner) ?? 0
+            totals.samples[i].request_number = root
+            totals.samples[i].user_linked = root != 0 && totals.users.contains(root)
+            totals.samples[i].complete = link.turn_number != 0 && totals.completed.contains(link.turn_number) &&
+                !totals.aborted.contains(link.turn_number)
+        }
+        i = i + 1
+    }
+}
+
+pub fn scan_rollout(data: str, mut totals: ScanTotals) {
+    let session = ""
+    let source = ""
+    let model = "unknown"
+    let effort = "unspecified"
+    let active_turn = ""
+    let active_root = ""
+    let accepted = false
+    let session_index: u64 = 0
+    let forked = false
+    let boundary: Option<u64> = .None
+    let previous = zero_tokens()
+    let i: u64 = 0
+    while i < data.len() {
+        let end = (try data.find_from("\n", i)).ok() ?? data.len()
+        let line = data[i..end]
+        i = if end == data.len() { end } else { end + 1 }
+        if line.len() == 0 { continue }
+        if !line.contains("\"session_meta\"") && !line.contains("\"turn_context\"") &&
+            !line.contains("\"token_count\"") && !line.contains("\"task_complete\"") &&
+            !line.contains("\"task_aborted\"") && !line.contains("\"turn_aborted\"") &&
+            !line.contains("\"item_completed\"") && !line.contains("\"user_message\"") &&
+            !line.contains("\"response_item\"") && !line.contains("\"task_started\"") { continue }
+        let bytes = std.bytes.of_str(line)
+        if (try std.json.Doc.parse_bytes(bytes.view_of())).is_err() {
+            totals.invalid_events = totals.invalid_events + 1
+            continue
+        }
+        let root = std.json.Cursor.new(bytes.view_of())
+        let kind = (try root.str_or("type", "")).ok() ?? ""
+        if kind == "session_meta" {
+            if forked { continue }
+            let header = (try session_header(root)).ok()
+            match header {
+                .Some(h) => {
+                    session = h.id.clone()
+                    source = h.source.clone()
+                    if h.parent != "" { totals.parents.insert(session.clone(), h.parent.clone()) }
+                    active_turn = ""
+                    active_root = ""
+                    accepted = h.supported
+                    forked = h.forked
+                    boundary = h.boundary
+                    if (forked || !accepted) && totals.excluded.insert(session.clone()) {
+                        totals.excluded_sessions = totals.excluded_sessions + 1
+                    }
+                    if forked && boundary.is_none() {
+                        totals.rejected_forks = totals.rejected_forks + 1
+                        return
+                    }
+                    if !accepted { return }
+                    session_index = totals.session_numbers.lookup(session) ?? 0
+                    if session_index == 0 {
+                        session_index = totals.session_numbers.len() + 1
+                        totals.session_numbers.insert(session.clone(), session_index)
+                        totals.session_totals.insert(session.clone(), 0)
+                        totals.supported_sessions = totals.supported_sessions + 1
+                    }
+                }
+                .None => { totals.invalid_events = totals.invalid_events + 1; return }
+            }
+            continue
+        }
+        if !accepted || session == "" { continue }
+        if forked {
+            let ord = (try root.opt_u64("ordinal")).ok() ?? .None
+            match (boundary, ord) {
+                (.Some(start), .Some(current)) => if current < start { continue },
+                _ => continue,
+            }
+        }
+        if kind == "turn_context" {
+            if (try root.field("payload")).ok() is .Some(p) {
+                let name = optional_text(p, "model")
+                let level = optional_text(p, "effort")
+                model = if name == "" { "unknown" } else { name }
+                effort = if level == "" { "unspecified" } else { level }
+                let id = optional_text(p, "turn_id")
+                if id != "" {
+                    active_turn = id
+                    let linked_root = optional_text(p, "root_turn_id")
+                    if linked_root != "" { active_root = linked_root }
+                    else if active_root == "" || source != "Subagent / review" { active_root = active_turn.clone() }
+                }
+            } else {
+                totals.invalid_events = totals.invalid_events + 1
+            }
+            continue
+        }
+        if kind == "response_item" {
+            if (try root.field("payload")).ok() is .Some(p) {
+                if optional_text(p, "type") == "message" && optional_text(p, "role") == "user" {
+                    let id = optional_text(p, "turn_id")
+                    if id == "" && (try root.field("metadata")).ok() is .Some(meta) { id = optional_text(meta, "turn_id") }
+                    let key = turn_number(mut totals.turns, session, if id == "" { active_turn.clone() } else { id })
+                    if key != 0 { totals.users.insert(key) }
+                }
+            }
+            continue
+        }
+        if kind != "event_msg" { continue }
+        let payload = (try root.field("payload")).ok()
+        if payload is .Some(p) {
+            let event_kind = optional_text(p, "type")
+            let turn = optional_text(p, "turn_id")
+            if event_kind == "task_started" {
+                active_turn = turn.clone()
+                active_root = optional_text(p, "root_turn_id")
+                if active_root == "" { active_root = active_turn.clone() }
+            } else if event_kind == "user_message" {
+                let number = turn_number(mut totals.turns, session, if turn == "" { active_turn.clone() } else { turn.clone() })
+                if number != 0 { totals.users.insert(number) }
+            } else if event_kind == "task_complete" || event_kind == "task_aborted" || event_kind == "turn_aborted" {
+                let number = turn_number(mut totals.turns, session, turn)
+                if number != 0 && event_kind == "task_complete" { totals.completed.insert(number) }
+                if number != 0 && event_kind != "task_complete" { totals.aborted.insert(number) }
+                if turn == "" || active_turn == turn { active_turn = ""; active_root = "" }
+            }
+            if event_kind != "token_count" {
+                if read_activity(p, event_kind, model, effort) is .Some(event) {
+                    let stamp = optional_text(root, "timestamp")
+                    let turn_id = optional_text(p, "turn_id")
+                    let identity = if (try p.field("item")).ok() is .Some(item) { optional_text(item, "id") } else { "" }
+                    let key = "${session}:${event_kind}:${stamp}:${turn_id}:${identity}"
+                    if totals.seen_activity.insert(key) { totals.activity.push(event) }
+                }
+            }
+        }
+        let is_count = match payload {
+            .Some(p) => ((try p.str_or("type", "")).ok() ?? "") == "token_count",
+            .None => false,
+        }
+        if !is_count { continue }
+        match parse_usage_event(bytes.view_of()) {
+            .Some(event) => {
+                let first_fork = forked && same_tokens(previous, zero_tokens())
+                let result = reconcile_usage(event, previous, first_fork)
+                previous = event.cumulative
+                if result.duplicate || result.tokens.total == 0 { continue }
+                if result.mismatch { totals.mismatches = totals.mismatches + 1 }
+                let key = event_key(session, event.cumulative)
+                if totals.seen.contains(key) { continue }
+                totals.seen.insert(key)
+                let t = result.tokens
+                let timestamp = optional_text(root, "timestamp")
+                if (try std.time.parse_rfc3339(timestamp)).ok() is .Some(timed) {
+                    if timed.ns >= totals.meter_timestamp && payload is .Some(p) {
+                        if (try p.field("rate_limits")).ok() is .Some(q) {
+                            let reading = parse_meter(q)
+                            if reading.short.is_some() || reading.week.is_some() {
+                                reading.measured = timestamp.clone()
+                                totals.saved_meter = reading
+                                totals.meter_timestamp = timed.ns
+                            }
+                        }
+                    }
+                }
+                totals.calls = totals.calls + 1
+                totals.input = totals.input + t.input
+                totals.cached = totals.cached + t.cached
+                totals.output = totals.output + t.output
+                totals.reasoning = totals.reasoning + t.reasoning
+                totals.total = totals.total + t.total
+                let session_total = totals.session_totals.lookup(session) ?? 0
+                totals.session_totals.insert(session.clone(), session_total + t.total)
+                let current = turn_number(mut totals.turns, session, active_turn)
+                totals.links.push(EventLink { session: session.clone(), turn_number: current, root_turn: active_root.clone() })
+                totals.samples.push(UsageSample {
+                    session_number: session_index,
+                    timestamp,
+                    source: source.clone(), model: model.clone(), effort: effort.clone(),
+                    tokens: t, cache_writes: event.cache_writes,
+                    reasoning_recorded: event.reasoning_recorded,
+                })
+            }
+            .None => totals.invalid_events = totals.invalid_events + 1,
+        }
+    }
+}
+
+pub fn compare_index(home: str, mut totals: ScanTotals) needs { std.sys.Fs, std.sys.Process } {
+    let path = "${home}/state_5.sqlite"
+    if !((try std.sys.Fs.exists(path)).ok() ?? false) { return }
+    let sql = "SELECT id,tokens_used FROM threads WHERE originator IN ('codex-tui','codex_exec','codex_rc_termux');"
+    let command = std.sys.argv_command(["sqlite3", "-batch", "-bail", "-readonly", "-json", path, sql])
+    command.stdout = .Capture
+    command.timeout_ns = 5000000000
+    let response: Option<std.sys.Output> = try std.sys.Process.run_status(command)
+    let .Some(out) = response else { totals.index_mismatches = 1; return }
+    if out.status != (.Code { code: 0 }) { totals.index_mismatches = 1; return }
+    if out.stdout.trim() == "" { return }
+    let bytes = std.bytes.of_str(out.stdout)
+    let cursor = std.json.Cursor.new(bytes.view_of())
+    while (try cursor.next_elem()).ok() is .Some(.Some(row)) {
+        let id = optional_text(row, "id")
+        if totals.excluded.contains(id) { continue }
+        let indexed = (try row.opt_u64("tokens_used")).ok() ?? .None
+        if totals.session_totals.lookup(id) != indexed { totals.index_mismatches = totals.index_mismatches + 1 }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+test "token counts validate subsets and deltas avoid underflow" {
+    let data = std.bytes.of_str("{\"input_tokens\":12,\"cached_input_tokens\":2,\"output_tokens\":3,\"reasoning_output_tokens\":1,\"total_tokens\":15}")
+    assert parse_token_counts(std.json.Cursor.new(data.view_of())).is_some()
+    let bad = std.bytes.of_str("{\"input_tokens\":1,\"cached_input_tokens\":2,\"output_tokens\":3,\"total_tokens\":4}")
+    assert parse_token_counts(std.json.Cursor.new(bad.view_of())).is_none()
+    let a = TokenCounts { input: 12, cached: 2, output: 3, reasoning: 1, total: 15 }
+    assert token_delta(a, zero_tokens()).is_some()
+    assert token_delta(zero_tokens(), a).is_none()
+}
+
+test "saved rates use long tier only above threshold and price cache once" {
+    let rates = std.bytes.of_str("{\"long_threshold\":100,\"models\":{\"m\":[2,0.1,10]},\"long_models\":{\"m\":[4,0.2,15]}}")
+    let p = model_price(rates.view_of(), "m", 100, 0)
+    let q = model_price(rates.view_of(), "m", 101, 0)
+    assert p.is_some() && q.is_some()
+    assert model_price(rates.view_of(), "missing", 10, 0).is_none()
+    assert model_price(rates.view_of(), "m", 10, 1).is_none()
+    let t = TokenCounts { input: 1000000, cached: 500000, output: 100000, reasoning: 10000, total: 1100000 }
+    let cost = token_cost(t, ReferencePrice { fresh: 2.0, cached: 0.1, output: 10.0 })
+    assert cost > 2.04999 && cost < 2.05001
+    assert token_value_micro_usd(1000000, 2.0) == 2000000
+}
+
+test "rollout scanner skips inherited fork history, duplicates, and links requests" {
+    let header = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"child\",\"originator\":\"codex_exec\",\"forked_from_id\":\"parent\",\"subagent_history_start_ordinal\":3}}\n"
+    let old = "{\"ordinal\":1,\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":8,\"output_tokens\":1,\"total_tokens\":9},\"last_token_usage\":{\"input_tokens\":8,\"output_tokens\":1,\"total_tokens\":9}}}}\n"
+    let fresh = "{\"ordinal\":4,\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":9,\"cached_input_tokens\":1,\"output_tokens\":2,\"total_tokens\":11},\"last_token_usage\":{\"input_tokens\":9,\"cached_input_tokens\":1,\"output_tokens\":2,\"total_tokens\":11}}}}"
+    let totals = new_scan_totals()
+    scan_rollout("${header}${old}${fresh}", mut totals)
+    scan_rollout("${header}${old}${fresh}", mut totals)
+    assert totals.calls == 1 && totals.total == 11 && totals.cached == 1
+    assert totals.mismatches == 0 && totals.invalid_events == 0
+
+    let no_bound = new_scan_totals()
+    scan_rollout("{\"type\":\"session_meta\",\"payload\":{\"id\":\"child\",\"originator\":\"codex_exec\",\"forked_from_id\":\"parent\"}}\n", mut no_bound)
+    assert no_bound.rejected_forks == 1 && no_bound.calls == 0
+
+    let linked_rollout = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"chat\",\"originator\":\"codex_exec\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"turn-a\",\"model\":\"m\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"turn_id\":\"turn-a\"}}\n{\"timestamp\":\"2026-01-01T00:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3},\"last_token_usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"turn-a\"}}"
+    let t2 = new_scan_totals()
+    scan_rollout(linked_rollout, mut t2)
+    link_requests(mut t2)
+    assert t2.samples.len() == 1 && t2.samples[0].complete && t2.samples[0].user_linked
+}

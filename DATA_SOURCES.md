@@ -1,6 +1,8 @@
 # Data sources and metric definitions
 
-Checked locally on 2026-12-21. The scanner reads local stores read-only; only numeric counts, timestamps, status enums, and anonymous categories enter reports. Prompts, replies, tool arguments/results, paths, credentials, raw account IDs, and raw conversation/turn IDs are not exported.
+This document records the source schemas and the original Python metric definitions. The native report currently implements token reconciliation, fork and archive handling, quota history, call-level capacity, and basic turn and tool timing. The native report also links explicit user turns and completed chats for capacity estimates. Some of the original matched performance and historical analyses are not recalculated.
+
+Checked locally on 2026-12-27. The scanner reads local stores read-only; only numeric counts, timestamps, status enums, and anonymous categories enter reports. Prompts, replies, tool arguments/results, paths, credentials, raw account IDs, and raw conversation/turn IDs are not exported.
 
 ## Sources
 
@@ -11,7 +13,7 @@ Checked locally on 2026-12-21. The scanner reads local stores read-only; only nu
 | `CODEX_HOME/state_5.sqlite` | Read-only `threads.id`, `tokens_used`, and `originator` index fields | Used only to detect count mismatches. Titles, previews, first messages, and paths are not read. A missing or stale index is a coverage warning, not a token source. |
 | Read-only Codex account limits and plan history | Plan, window limits/resets, account model-share percentages, account token totals, and report timestamps | Account-wide data can include other devices and delayed activity. It is kept separate from phone logs and saved API-price equivalents. |
 | `rates.json` and dated copies under `archive/rates/` | Saved per-model fresh input, cached input, and output reference prices | Manual reference data. Ordinary refresh does not browse or rewrite prices. Missing prices remain unavailable. |
-| `history.csv`, `plan_history.csv`, `plan_breakdown.csv`, daily files | Dated aggregate meter and usage observations | Reports retain history across checks. Account and phone activity can overlap; their token totals must not be added. |
+| `history.csv`, `plan_history.csv`, `plan_breakdown.csv`, daily files | Dated aggregate meter and usage observations; new `history.csv` rows include local five-hour token and API-value totals | Reports retain history across checks. Older rows do not contain the local five-hour fields. Account and phone activity can overlap; their token totals must not be added. |
 
 The active CLI versions present at the inventory date were 0.174.0, 0.175.0, 0.177.1, 0.177.3, 0.178.0, and 0.179.0. The scanner treats fields as optional and normalizes supported numeric telemetry to internal schema version 1. Synthetic, content-free shape fixtures live in `fixtures/`.
 
@@ -20,6 +22,7 @@ The active CLI versions present at the inventory date were 0.174.0, 0.175.0, 0.1
 | Metric | Source and calculation | Meaning and unavailable cases |
 |---|---|---|
 | Token event | Cumulative `event_msg.token_count` deltas, with the existing `last_token_usage` reconciliation | One recorded model usage event; unchanged token-accounting path. `token_usage_record` is not added because it can describe the same usage. |
+| Local five-hour distribution | Saved `local_5h_tokens` and `local_5h_cost` fields on each refreshed `history.csv` row | Uses phone-local calls in the preceding five hours. Summary and dashboard report latest, average, p50, p95 and range; old rows remain unavailable rather than being reconstructed. API value follows the saved reference rates and is not a subscription charge. |
 | Request/message link | Explicit `turn_id` on user message and usage/lifecycle records, with `turn_context` fallback | Count and cost a linked turn only when the log supplies an explicit usable association. Ambiguous turns stay out of request estimates. |
 | Turn duration | CLI `duration_ms`, bounded by the same event's `started_at` and `completed_at`; seconds-resolution boundary fallback only when duration is missing | Whole-turn elapsed time. It includes model work, tools, and waiting; it is not generation speed or thinking time. |
 | First-token delay | `task_complete.time_to_first_token_ms`, accepted only when nonnegative and no longer than the valid turn duration | CLI-reported time from turn start to the first model token. It is not first visible text on screen. |

@@ -1,0 +1,67 @@
+#!/usr/bin/env sh
+set -eu
+
+# Single command for Codex-usage:
+# Scans local Codex rollouts, checks live quota (falls back to saved CSVs),
+# runs exact math, builds zero-JS mobile index.html, sanitizes examples/,
+# commits on main, and pushes to GitHub Pages (when origin remote is configured).
+
+src="$0"
+while [ -L "$src" ]; do
+  dir="$(CDPATH='' cd -- "$(dirname -- "$src")" && pwd)"
+  target="$(readlink "$src")"
+  case "$target" in
+    /*) src="$target" ;;
+    *) src="$dir/$target" ;;
+  esac
+done
+root="$(CDPATH='' cd -- "$(dirname -- "$src")" && pwd)"
+bin="$root/blood/codex_usage"
+
+if [ ! -x "$bin" ]; then
+  if ! command -v blood >/dev/null 2>&1; then
+    echo "Missing compiled app at $bin and Blood compiler not found." >&2
+    exit 1
+  fi
+  (cd "$root/blood" && blood build --release --target android-arm64 -o "codex_usage.$$" && mv -f "codex_usage.$$" codex_usage)
+fi
+
+branch="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+if [ "$branch" != "main" ]; then
+  echo "codex-publish only runs on the main branch (currently on '${branch:-unknown}')." >&2
+  exit 1
+fi
+
+stage_dir="$(mktemp -d "$root/.publish-staging.XXXXXX")"
+cleanup_stage() {
+  rm -rf "$stage_dir"
+}
+trap cleanup_stage EXIT INT TERM
+mkdir -p "$stage_dir/examples"
+
+"$bin" "$root" "$stage_dir"
+
+mv "$stage_dir/index.html" "$root/index.html"
+for f in history.csv daily_history.csv plan_history.csv FINDINGS.md; do
+  if [ -f "$stage_dir/examples/$f" ]; then
+    mv "$stage_dir/examples/$f" "$root/examples/$f"
+  fi
+done
+rm -rf "$stage_dir"
+trap - EXIT INT TERM
+
+if ! git -C "$root" remote get-url origin >/dev/null 2>&1; then
+  echo "Updated index.html and examples/ locally (no 'origin' remote configured to push)."
+  exit 0
+fi
+
+git -C "$root" add -- index.html examples/history.csv examples/daily_history.csv examples/plan_history.csv examples/FINDINGS.md
+if git -C "$root" diff --cached --quiet -- index.html examples/history.csv examples/daily_history.csv examples/plan_history.csv examples/FINDINGS.md; then
+  echo "Dashboard is already up to date."
+  exit 0
+fi
+
+stamp="$(date '+%Y-%m-%d %H:%M')"
+git -C "$root" commit --only -m "Update dashboard ($stamp)" -- index.html examples/history.csv examples/daily_history.csv examples/plan_history.csv examples/FINDINGS.md
+git -C "$root" push origin main
+echo "Published! GitHub Pages will update shortly."

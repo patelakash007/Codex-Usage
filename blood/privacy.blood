@@ -1,0 +1,224 @@
+namespace codex_usage
+
+// Privacy filtering, FINDINGS.md marker guard, and fail-closed public CSV exporters.
+
+const SUMMARY_END: str = "<!-- end automatic summary -->"
+
+pub struct ExportResult {
+    pub ok: bool
+    pub content: str
+    pub error: str
+}
+
+fn fold_ascii_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn match_ci_at(s: str, pos: u64, end: u64, needle: str) -> bool {
+    let nlen = needle.len()
+    if pos + nlen > end { return false }
+    let k: u64 = 0
+    while k < nlen {
+        if fold_ascii_byte(s.byte(pos + k)) != needle.byte(k) { return false }
+        k = k + 1
+    }
+    true
+}
+
+fn has_blocked_payment_term(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = fold_ascii_byte(s.byte(i))
+        if b == 112 {
+            if match_ci_at(s, i, n, "paid_inr") || match_ci_at(s, i, n, "paid-inr")
+                || match_ci_at(s, i, n, "paid inr") || match_ci_at(s, i, n, "paid_usd")
+                || match_ci_at(s, i, n, "paid-usd") { return true }
+        } else if b == 105 {
+            if match_ci_at(s, i, n, "inr/usd") || match_ci_at(s, i, n, "inr per usd") { return true }
+        } else if b == 117 {
+            if match_ci_at(s, i, n, "usd_per_inr") || match_ci_at(s, i, n, "usd-per-inr")
+                || match_ci_at(s, i, n, "usd/inr") || match_ci_at(s, i, n, "usd per inr") { return true }
+        } else if b == 116 {
+            if match_ci_at(s, i, n, "total_paid") || match_ci_at(s, i, n, "total paid") { return true }
+        } else if b == 114 {
+            if match_ci_at(s, i, n, "rupee") { return true }
+            if match_ci_at(s, i, n, "rs.") {
+                let prev_is_word = if i == 0 { false } else {
+                    let pb = s.byte(i - 1)
+                    (pb >= 48 && pb <= 57) || (pb >= 65 && pb <= 90) || (pb >= 97 && pb <= 122) || pb == 95
+                }
+                if !prev_is_word { return true }
+            }
+        } else if b == 226 {
+            if i + 3 <= n && s.byte(i + 1) == 130 && s.byte(i + 2) == 185 { return true }
+        }
+        i = i + 1
+    }
+    false
+}
+
+pub fn public_text(text: str) -> bool {
+    !has_blocked_payment_term(text)
+        && !text.contains("name=\"private-report\"")
+        && !text.contains("private-note")
+        && !text.contains("Manual bill period")
+        && !text.contains("PRIVATE_USER_TEXT")
+        && !text.contains("PRIVATE_TOOL_ARGUMENTS")
+        && !text.contains("Bearer ")
+        && !text.contains("sk-proj-")
+        && !text.contains("ghp_")
+        && !text.contains("thread_id")
+        && !text.contains("turn_id")
+        && !text.contains("conversation_id")
+        && !text.contains("session_id")
+        && !text.contains("@gmail.")
+        && !text.contains("@outlook.")
+}
+
+pub fn summary_body(text: str) -> Option<str> {
+    let .Some(end) = (try text.find(SUMMARY_END)).ok() else { return .None }
+    .Some(text[0..end].clone())
+}
+
+pub fn update_findings(old: str, summary: str) -> str {
+    if (try old.find(SUMMARY_END)).ok() is .Some(at) {
+        let tail = old[at + SUMMARY_END.len()..old.len()]
+        return "${summary}\n${SUMMARY_END}${tail}"
+    }
+    if old.trim() == "" { "${summary}\n${SUMMARY_END}\n" }
+    else { "${summary}\n${SUMMARY_END}\n${old}" }
+}
+
+fn numeric_public_value(value: str) -> bool {
+    if value == "" { return true }
+    let i: u64 = 0
+    while i < value.len() {
+        let ch = value.byte(i)
+        if !((ch >= 48 && ch <= 57) || ch == 46 || ch == 45 || ch == 43 || ch == 101 || ch == 69) { return false }
+        i = i + 1
+    }
+    (try std.num.parse_f64(value)).is_ok()
+}
+
+fn timestamp_public_value(value: str) -> bool {
+    if value == "" || value == "unavailable" { return true }
+    if value.len() < 10 || value.len() > 40 { return false }
+    let i: u64 = 0
+    while i < value.len() {
+        let ch = value.byte(i)
+        if !((ch >= 48 && ch <= 57) || ch == 45 || ch == 43 || ch == 58 ||
+             ch == 32 || ch == 84 || ch == 90 || ch == 46) { return false }
+        i = i + 1
+    }
+    true
+}
+
+pub fn public_cell(key: str, value: str) -> str {
+    if key == "timestamp" || key == "day" || key == "measured" || key == "plan_as_of" ||
+        key == "start" || key == "end" || key == "as_of" || key.ends_with("_utc") {
+        return if timestamp_public_value(value) { value.clone() } else { "" }
+    }
+    if key == "plan" || key == "window" || key == "status" || key == "trigger" ||
+        key == "version" || key == "rate_id" || key == "rate" || key == "quality" {
+        return if public_text(value) && safe_label(value) { value.clone() } else { "" }
+    }
+    if key == "live" || key == "accounting_complete" {
+        return if value == "True" || value == "False" { value.clone() } else { "" }
+    }
+    if numeric_public_value(value) { value.clone() } else { "" }
+}
+
+pub fn public_csv(data: HistoryData, keys: [str]) -> Option<str> {
+    if !data.valid || data.header.len() == 0 { return .None }
+    let selected = Vec.new<str>()
+    let indexes = Vec.new<u64>()
+    for key in keys {
+        let at = column(data.header.view_of(), key)
+        if at < data.header.len() { selected.push(key.clone()); indexes.push(at) }
+    }
+    if selected.len() == 0 { return .None }
+    let out = csv_line(selected.view_of())
+    for row in data.rows {
+        let clean = Vec.new<str>()
+        let i: u64 = 0
+        while i < selected.len() {
+            clean.push(public_cell(selected[i], cell(row.view_of(), indexes[i])))
+            i = i + 1
+        }
+        out.push(csv_line(clean.view_of()))
+    }
+    .Some(out)
+}
+
+pub fn sanitize_findings_export(findings_text: str) -> ExportResult {
+    let .Some(summary) = summary_body(findings_text) else {
+        return ExportResult { ok: false, content: "", error: "Missing automatic summary marker in FINDINGS.md." }
+    }
+    if !public_text(summary) {
+        return ExportResult { ok: false, content: "", error: "FINDINGS.md summary contains blocked private terms." }
+    }
+    let notes = summary.replace("(README.md)", "(../README.md)").replace("(report.html)", "(../index.html)")
+    ExportResult { ok: true, content: "${notes}\n${SUMMARY_END}\n", error: "" }
+}
+
+pub struct StageArgs {
+    pub root: str
+    pub stage: str
+    pub page_html: str
+    pub findings_text: str
+}
+
+pub fn write_public_stage(args: StageArgs) -> ExportResult
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !public_text(args.page_html) || !args.page_html.contains("codex-usage-public-safe") {
+        return ExportResult { ok: false, content: "", error: "Generated dashboard failed public safety checks." }
+    }
+    let sf = sanitize_findings_export(args.findings_text)
+    if !sf.ok { return sf }
+    let hc: Vec<str> = ["timestamp","trigger","version","plan_as_of","rate_id","live","measured","quality","sessions","plan","short","short_reset","short_min","week","week_reset","week_min","reset_credits","local_5h_calls","local_5h_tokens","local_5h_cost","fresh_in","cache_read","out","thinking","visible","total","cost","cost_uncached","cost_fresh","cost_cache","cost_thinking","cost_visible","calls","cache_saved","cache_hit_pct","thinking_pct","unpriced"]
+    let dc: Vec<str> = ["day","rate","fresh_in","cache_read","out","thinking","visible","total","cost","cost_uncached","cost_fresh","cost_cache","cost_thinking","cost_visible","calls","cache_saved","cache_hit_pct","thinking_pct","unpriced"]
+    let pc: Vec<str> = ["window","plan","start","end","as_of","start_utc","end_utc","as_of_utc","status","used_pct","accounting_complete"]
+    let .Some(h) = public_csv(read_history("${args.root}/history.csv"), hc.view_of()) else {
+        return ExportResult { ok: false, content: "", error: "Could not sanitize history.csv." }
+    }
+    let .Some(d) = public_csv(read_history("${args.root}/daily_history.csv"), dc.view_of()) else {
+        return ExportResult { ok: false, content: "", error: "Could not sanitize daily_history.csv." }
+    }
+    let plan = read_history("${args.root}/plan_history.csv")
+    let p = if plan.valid && plan.header.len() == 0 { csv_line(pc.view_of()) }
+        else { public_csv(plan, pc.view_of()) ?? "" }
+    if p == "" {
+        return ExportResult { ok: false, content: "", error: "Could not sanitize plan_history.csv." }
+    }
+    std.sys.Fs.make_dir_all("${args.stage}/examples")?
+    atomic_text("${args.stage}/index.html", args.page_html)?
+    atomic_text("${args.stage}/examples/FINDINGS.md", sf.content)?
+    atomic_text("${args.stage}/examples/history.csv", h)?
+    atomic_text("${args.stage}/examples/daily_history.csv", d)?
+    atomic_text("${args.stage}/examples/plan_history.csv", p)?
+    ExportResult { ok: true, content: "", error: "" }
+}
+
+test "findings preserve everything after the summary marker" {
+    let result = update_findings("Old\n<!-- end automatic summary -->\nPrivate note", "New")
+    assert result == "New\n<!-- end automatic summary -->\nPrivate note"
+    assert summary_body(result) == .Some("New\n")
+    assert update_findings("Original note", "New").ends_with("\nOriginal note")
+}
+
+test "public privacy filter blocks payment terms and allows normal prose" {
+    assert !public_text("Paid ₹1999 this month")
+    assert !public_text("paid_inr=1000")
+    assert !public_text("Rs. 500")
+    assert !public_text("total paid: 20")
+    assert !public_text("<meta name=\"private-report\" content=\"true\">")
+    assert public_text("Updated in the last 24 hours. Headers.length ok.")
+    let data = HistoryData {
+        header: ["day", "calls", "local_5h_tokens", "local_5h_cost", "scope", "private_note"],
+        rows: [["2026-12-27", "4", "100", "0.25", "workspace", "private"], ["2026-12-28", "h@example.test", "not-number", "bad", "workspace", "private"]],
+        valid: true,
+    }
+    let columns: Vec<str> = ["day", "calls", "local_5h_tokens", "local_5h_cost"]
+    assert public_csv(data, columns.view_of()) == .Some("day,calls,local_5h_tokens,local_5h_cost\n2026-12-27,4,100,0.25\n2026-12-28,,,\n")
+}

@@ -1,0 +1,189 @@
+#!/usr/bin/env sh
+set -eu
+
+# Unified repository check script for Codex-usage.
+# Usage:
+#   ./scripts/check.sh           # Full checks
+#   ./scripts/check.sh --staged  # Pre-commit checks against git index
+
+MODE="full"
+for arg in "$@"; do
+  case "$arg" in
+    --staged) MODE="staged" ;;
+    -h|--help) printf 'Usage: %s [--staged]\n' "$0"; exit 0 ;;
+    *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
+  esac
+done
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT"
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codex-usage-check.XXXXXX")"
+cleanup() {
+  if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT INT TERM
+
+ERRORS=0
+fail() { printf '[FAIL] %s\n' "$1" >&2; ERRORS=$((ERRORS + 1)); }
+pass() { printf '[OK]   %s\n' "$1"; }
+info() { printf '[INFO] %s\n' "$1"; }
+
+materialize_path() {
+  mp_rel="$1"
+  mp_allow_wt_fallback="${2:-0}"
+  MATERIALIZED_PATH=""
+  if [ "$MODE" = "staged" ]; then
+    if git cat-file -e ":$mp_rel" 2>/dev/null; then
+      mp_dest="$TMP_DIR/index/$mp_rel"
+      mkdir -p "$(dirname -- "$mp_dest")"
+      git show ":$mp_rel" > "$mp_dest"
+      MATERIALIZED_PATH="$mp_dest"
+      return 0
+    fi
+    if [ "$mp_allow_wt_fallback" = "1" ] && [ -f "$ROOT/$mp_rel" ]; then
+      MATERIALIZED_PATH="$ROOT/$mp_rel"
+      return 0
+    fi
+    return 1
+  fi
+  if [ -f "$ROOT/$mp_rel" ]; then
+    MATERIALIZED_PATH="$ROOT/$mp_rel"
+    return 0
+  fi
+  return 1
+}
+
+check_shell_scripts() {
+  sh_ok=1
+  has_shellcheck=0
+  if command -v shellcheck >/dev/null 2>&1; then has_shellcheck=1; fi
+  for rel in codex-publish scripts/check.sh .githooks/pre-commit; do
+    if ! materialize_path "$rel" 1; then
+      fail "Shell script missing: $rel"; sh_ok=0; continue
+    fi
+    if ! sh -n "$MATERIALIZED_PATH"; then
+      fail "Shell syntax failed (sh -n): $rel"; sh_ok=0
+    fi
+    if [ "$has_shellcheck" -eq 1 ]; then
+      if ! shellcheck "$MATERIALIZED_PATH"; then
+        fail "shellcheck failed: $rel"; sh_ok=0
+      fi
+    fi
+  done
+  if [ "$sh_ok" -eq 1 ]; then pass "Shell scripts passed"; fi
+}
+
+is_forbidden_path() {
+  case "$1" in
+    blood/codex_usage|*.o|.blood|.blood/*|*/.blood|*/.blood/*|\
+    history.csv|daily_history.csv|cap_history.csv|plan_history.csv|plan_breakdown.csv|\
+    account_daily.csv|account_history.json|allowance_estimates.csv|billing_history.csv|\
+    change_journal.csv|model_reference_journal.csv|performance_journal.csv|\
+    quota_ratios.csv|quota_windows.csv|FINDINGS.md|report.html|archive|archive/*)
+      return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+check_forbidden_files() {
+  forb_ok=1
+  list_file="$TMP_DIR/git_paths.txt"
+  if [ "$MODE" = "staged" ]; then
+    { git diff --cached --name-only --diff-filter=ACMR; git ls-files --cached; } | sort -u > "$list_file"
+  else
+    git ls-files --cached | sort -u > "$list_file"
+  fi
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    if is_forbidden_path "$rel"; then
+      fail "Forbidden binary or private file tracked/staged: $rel"
+      forb_ok=0
+    fi
+  done < "$list_file"
+  if [ "$forb_ok" -eq 1 ]; then pass "No forbidden binaries or private files tracked/staged"; fi
+}
+
+check_privacy_terms() {
+  priv_ok=1
+  terms_file="$TMP_DIR/blocked_terms.txt"
+  cat <<'EOF' > "$terms_file"
+paid_inr
+paid-inr
+paid inr
+inr/usd
+inr per usd
+usd_per_inr
+usd-per-inr
+usd/inr
+usd per inr
+total_paid
+total paid
+paid_usd
+paid-usd
+rupee
+₹
+name="private-report"
+Manual bill period
+Bearer 
+sk-proj-
+ghp_
+EOF
+  for rel in index.html examples/history.csv examples/daily_history.csv examples/plan_history.csv examples/FINDINGS.md; do
+    if ! materialize_path "$rel" 0; then
+      fail "Public file missing for privacy scan: $rel"; priv_ok=0; continue
+    fi
+    if grep -i -F -n -f "$terms_file" "$MATERIALIZED_PATH" >/dev/null 2>&1 \
+      || grep -i -E -n '(^|[^[:alnum:]_])rs\.' "$MATERIALIZED_PATH" >/dev/null 2>&1; then
+      fail "Blocked private term found in public file: $rel"
+      priv_ok=0
+    fi
+  done
+  if [ "$priv_ok" -eq 1 ]; then pass "Public files free of blocked private/payment terms"; fi
+}
+
+check_html_dashboard() {
+  if ! materialize_path "index.html" 0 || [ ! -s "$MATERIALIZED_PATH" ]; then
+    fail "index.html missing or empty"
+  elif grep -q '<script' "$MATERIALIZED_PATH"; then
+    fail "index.html must be zero-JS (found <script)"
+  else
+    pass "Zero-JS HTML dashboard check passed"
+  fi
+}
+
+check_blood() {
+  blood_bin=""
+  if [ -n "${BLOOD_BIN:-}" ] && (command -v "$BLOOD_BIN" >/dev/null 2>&1 || [ -x "$BLOOD_BIN" ]); then
+    blood_bin="$BLOOD_BIN"
+  elif command -v blood-android-arm64 >/dev/null 2>&1; then
+    blood_bin="blood-android-arm64"
+  elif command -v blood >/dev/null 2>&1; then
+    blood_bin="blood"
+  else
+    info "Blood compiler not found on PATH; skipping Blood checks"
+    return 0
+  fi
+  blood_ok=1
+  info "Running Blood checks with $blood_bin in blood/"
+  if ! (cd "$ROOT/blood" && "$blood_bin" lint); then fail "Blood lint failed"; blood_ok=0; fi
+  if ! (cd "$ROOT/blood" && "$blood_bin" check); then fail "Blood check failed"; blood_ok=0; fi
+  if ! (cd "$ROOT/blood" && "$blood_bin" test --engine vm); then fail "Blood VM tests failed"; blood_ok=0; fi
+  if [ "$blood_ok" -eq 1 ]; then pass "Blood lint, check, and VM tests passed"; fi
+}
+
+info "Running Codex-usage checks (mode: $MODE)"
+check_shell_scripts
+check_forbidden_files
+check_privacy_terms
+check_html_dashboard
+check_blood
+
+if [ "$ERRORS" -gt 0 ]; then
+  printf 'Checks failed with %d error(s).\n' "$ERRORS" >&2
+  exit 1
+fi
+pass "All Codex-usage checks passed"
