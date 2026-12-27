@@ -1,9 +1,9 @@
 # Codex · Live account check
 
-- Updated 2026-12-28 00:56:58 local · CLI 0.180.0
+- Updated 2026-12-28 01:04:13 local · CLI 0.180.0
 - 4881 AI calls · 513087901 tokens · 96.5% input reused
 - API value $136.56 · priced only · 7 calls without a saved price
-- Five-hour used 98.0%
+- Five-hour used 0.0%
 - Weekly used 31.0%
 - Some usage records need review. Daily history is preserved.
 
