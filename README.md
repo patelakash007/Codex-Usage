@@ -21,10 +21,10 @@ That’s the whole workflow. Under the hood, `codex-publish` does everything for
 2. Checks live Codex quota via `codex app-server` and decimal plan history via `curl` *(falls back to saved CSVs if offline)*.
 3. Computes lifetime totals, daily spend, 7-day trend, cache hit %, top 8 models by API value, comparable quota intervals, 5-hour median/p95/peak, call-token p50/p95, prompt bands, and turn/tool timing.
 4. Updates local history CSVs and the top summary of `FINDINGS.md` *(keeps any notes below `<!-- end automatic summary -->` untouched)*.
-5. Builds the zero-JS **Sketchbook × Neobrutalism** mobile **`index.html`** dashboard with a manual **`◐ Theme`** toggle (light & dark mode) and **6 CSS tabs** (`All`, `Home`, `Quota`, `Daily`, `Models`, `Speed`) covering all **8 cards**:
+5. Builds the **Daybreak** mobile dashboard with no JavaScript. Home shows the last seven recorded days of estimated API value, the change from the prior week, two quota rings, and the peak day. Tap **Quota**, **Daily**, **Models**, or **Speed** for details. **All** shows the complete report. The half-circle button switches between light and dark themes. The report includes
    - **Lifetime Overview** — API value, cache saved, tokens, calls, days, today on this phone
    - **Live Quota** — 5-hour and weekly remaining bars, UTC reset times, plan, reset credits, bonus refills
-   - **Daily Spend** — 14-day bar chart (including `$0.00` days) with 7d / 14d / 30d totals
+   - **Daily Spend** — 14-day bar chart with 7d / 14d / 30d totals. The chart and comparison use saved daily history when available, so a partial scan can show a different date for the latest recorded day than the latest quota check
    - **7-Day Trend** — recent 7 days vs. prior 7 days (spend, delta, calls, cache hit %, tokens)
    - **Cache & Model Mix** — cache hit %, daily averages, top 8 models sorted by API value
    - **Quota Windows** — comparable 5-hour/weekly intervals and average value per point
@@ -45,7 +45,7 @@ blood/
   scanner.blood             Rollout scanner, tokens, events, timing & rates.json pricing
   analyze.blood             Totals, daily breakdown, 7-day trend, 5h stats & resets
   account.blood             Live quota, plan history & cap intervals
-  dashboard.blood           Zero-JS Sketchbook mobile HTML renderer (6 tabs + Theme toggle)
+  dashboard.blood           Daybreak HTML renderer (5 bottom tabs, All, light and dark themes)
   main.blood                Single codex-publish runner
 rates.json                  Reference API pricing
 fixtures/                   Synthetic rollout test fixtures

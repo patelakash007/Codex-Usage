@@ -36,6 +36,7 @@ pub struct DashboardInput {
     pub insights: UsageInsights
     pub bridge: PeriodBridge
     pub chart_windows: ChartWindows
+    pub chart_days: Map<str, UsageSummary>
     pub caps: CapTotals
     pub reset_increases: u64
     pub plan_periods: u64
@@ -82,16 +83,204 @@ fn view_card(args: CardArgs) -> str {
 }
 
 fn dashboard_css() -> str {
-    ":root{color-scheme:light dark;--bg:#fff7e2;--dot:rgba(20,20,18,.11);--card:#fffdf6;--well:#f6eed9;--ink:#141412;--border:#141412;--shadow:#141412;--muted:#4e4b43;--line:rgba(20,20,18,.16);--blue:#56bbff;--blue-ink:#0d5ea8;--green:#32d296;--green-ink:#096b47;--amber:#ffdf3e;--amber-ink:#7d4f00;--red:#ff6f51;--red-ink:#a62611;--lav:#ab96ff;--lav-ink:#4e2fc2;--pink:#ff82bf;--tint-blue:#d8f0ff;--tint-green:#cef7e5;--tint-amber:#fff2a6;--tint-red:#ffdbd1;--tint-lav:#eae3ff}@media(prefers-color-scheme:dark){:root{--bg:#151411;--dot:rgba(250,244,228,.09);--card:#201e1a;--well:#2a2721;--ink:#faf4e6;--border:#dfd5be;--shadow:#070605;--muted:#bfb6a3;--line:rgba(250,244,228,.16);--blue:#6cc6ff;--blue-ink:#8ddaff;--green:#4ce0a9;--green-ink:#7ef2c3;--amber:#ffe252;--amber-ink:#ffe66b;--red:#ff7e63;--red-ink:#ffa18d;--lav:#b7a4ff;--lav-ink:#cdc0ff;--pink:#ff96c9;--tint-blue:#163042;--tint-green:#143628;--tint-amber:#3c3413;--tint-red:#422019;--tint-lav:#2a2244}}#theme-flip{position:absolute;opacity:0;pointer-events:none}#theme-flip:checked~.page{--bg:#151411;--dot:rgba(250,244,228,.09);--card:#201e1a;--well:#2a2721;--ink:#faf4e6;--border:#dfd5be;--shadow:#070605;--muted:#bfb6a3;--line:rgba(250,244,228,.16);--blue:#6cc6ff;--blue-ink:#8ddaff;--green:#4ce0a9;--green-ink:#7ef2c3;--amber:#ffe252;--amber-ink:#ffe66b;--red:#ff7e63;--red-ink:#ffa18d;--lav:#b7a4ff;--lav-ink:#cdc0ff;--pink:#ff96c9;--tint-blue:#163042;--tint-green:#143628;--tint-amber:#3c3413;--tint-red:#422019;--tint-lav:#2a2244}@media(prefers-color-scheme:dark){#theme-flip:checked~.page{--bg:#fff7e2;--dot:rgba(20,20,18,.11);--card:#fffdf6;--well:#f6eed9;--ink:#141412;--border:#141412;--shadow:#141412;--muted:#4e4b43;--line:rgba(20,20,18,.16);--blue:#56bbff;--blue-ink:#0d5ea8;--green:#32d296;--green-ink:#096b47;--amber:#ffdf3e;--amber-ink:#7d4f00;--red:#ff6f51;--red-ink:#a62611;--lav:#ab96ff;--lav-ink:#4e2fc2;--pink:#ff82bf;--tint-blue:#d8f0ff;--tint-green:#cef7e5;--tint-amber:#fff2a6;--tint-red:#ffdbd1;--tint-lav:#eae3ff}}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,sans-serif;-webkit-text-size-adjust:100%}.page{min-height:100vh;padding:18px 12px 28px;background:var(--bg) radial-gradient(var(--dot) 1.1px,transparent 1.1px) 0 0/16px 16px;color:var(--ink)}.wrap{max-width:560px;margin:0 auto}.hero{position:relative;background:var(--card);border:2.5px solid var(--border);border-radius:16px 20px 15px 19px/18px 15px 20px 16px;box-shadow:4px 4px 0 var(--shadow);padding:16px 16px 14px;margin-bottom:14px}.tape{position:absolute;top:-10px;left:18px;width:62px;height:16px;background:var(--amber);border:2px solid var(--border);border-radius:4px;transform:rotate(-2deg);box-shadow:2px 2px 0 var(--shadow)}.brand-badge{display:inline-flex;align-items:center;gap:8px;margin-bottom:4px}.brand-icon{width:38px;height:38px;border-radius:50%;background:var(--amber);border:2.5px solid var(--border);box-shadow:2px 2px 0 var(--shadow);display:grid;place-items:center;font-size:19px;flex-shrink:0}h1{font-size:24px;font-weight:900;margin:0;letter-spacing:-.025em;line-height:1.1;background:linear-gradient(transparent 62%,var(--amber) 62% 95%,transparent 95%);display:inline}.plan-pill{display:inline-block;margin:6px 0 4px;padding:2px 10px;font-size:11px;font-weight:800;letter-spacing:.03em;color:#141412;background:var(--lav);border:2px solid var(--border);border-radius:999px;box-shadow:2px 2px 0 var(--shadow)}.sub{color:var(--muted);font-size:12px;margin:4px 0 0;font-family:ui-monospace,monospace}.theme-btn{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:12px;padding:8px 12px;font-size:13px;font-weight:800;color:#141412;background:var(--tint-blue);border:2px solid var(--border);border-radius:11px 13px 10px 12px/12px 10px 13px 11px;box-shadow:2px 2px 0 var(--shadow);cursor:pointer;user-select:none}@media(prefers-color-scheme:dark){.theme-btn{color:var(--ink)}}#theme-flip:checked~.page .theme-btn{color:var(--ink)}.tab-radio{position:absolute;opacity:0;pointer-events:none}.tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;background:var(--card);border:2.5px solid var(--border);border-radius:16px 20px 15px 19px/18px 15px 20px 16px;box-shadow:4px 4px 0 var(--shadow);padding:8px;margin-bottom:14px}.tabs label{display:flex;align-items:center;justify-content:center;padding:7px 4px;font-size:12px;font-weight:800;border:2px solid transparent;border-radius:10px;cursor:pointer;user-select:none;text-align:center;color:var(--ink)}#tab-all:checked~.tabs label[for=tab-all],#tab-home:checked~.tabs label[for=tab-home],#tab-quota:checked~.tabs label[for=tab-quota],#tab-daily:checked~.tabs label[for=tab-daily],#tab-models:checked~.tabs label[for=tab-models],#tab-speed:checked~.tabs label[for=tab-speed]{background:var(--green);color:#141412;border-color:var(--border);box-shadow:2px 2px 0 var(--shadow)}.cards-grid>.card{display:none}#tab-all:checked~.cards-grid>.card{display:block}#tab-home:checked~.cards-grid>.card[data-tab=home]{display:block}#tab-quota:checked~.cards-grid>.card[data-tab=quota]{display:block}#tab-daily:checked~.cards-grid>.card[data-tab=daily]{display:block}#tab-models:checked~.cards-grid>.card[data-tab=models]{display:block}#tab-speed:checked~.cards-grid>.card[data-tab=speed]{display:block}.card{background:var(--card);border:2.5px solid var(--border);border-radius:16px 20px 15px 19px/18px 15px 20px 16px;box-shadow:4px 4px 0 var(--shadow);padding:14px 16px;margin-bottom:14px;border-top-width:6px}.card:nth-child(even){border-radius:19px 15px 18px 14px/15px 19px 14px 18px}.card[data-tab=home]{border-top-color:var(--green)}.card[data-tab=quota]{border-top-color:var(--blue)}.card[data-tab=daily]{border-top-color:var(--amber)}.card[data-tab=models]{border-top-color:var(--lav)}.card[data-tab=speed]{border-top-color:var(--pink)}.row-between{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}h3{margin:0;font-size:15px;font-weight:900;line-height:1.25;min-width:0;letter-spacing:-.01em}.pill{font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px;border:2px solid var(--border);box-shadow:1.5px 1.5px 0 var(--shadow);background:var(--tint-blue);color:var(--blue-ink);white-space:nowrap;flex-shrink:0}.pill-green{background:var(--tint-green);color:var(--green-ink)}.pill-amber{background:var(--tint-amber);color:var(--amber-ink)}.pill-red{background:var(--tint-red);color:var(--red-ink)}.figures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:10px}.figure{background:var(--well);border:1.5px solid var(--line);border-radius:10px;padding:7px 8px;min-width:0}.figure b{display:block;font-size:15px;font-weight:900;line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.figure span{display:block;font-size:10.5px;color:var(--muted);line-height:1.3;margin-top:2px}.reading{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:6px 0;font-size:13px}.reading+.reading{border-top:1.5px dashed var(--line)}.reading span{color:var(--muted);min-width:0}.reading b{font-weight:800;font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;flex-shrink:0}.kpi-sub{font-size:12px;color:var(--muted);margin:8px 0 0;line-height:1.4}.bar-row{margin:9px 0}.bar-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:13px;margin-bottom:4px}.bar-head b{font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0}.bar-track{height:10px;border-radius:999px;background:var(--well);border:1.5px solid var(--border);overflow:hidden}.bar-fill{height:100%;border-radius:999px}.bar-sub{font-size:11px;color:var(--muted);margin-top:3px}.bar-zero{margin:4px 0;opacity:.65}.bar-zero .bar-head{margin-bottom:0;font-size:12px;color:var(--muted)}.bar-zero .bar-head b{font-weight:600}.window-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:8px 0 10px}.window-chip{background:var(--well);border:1.5px solid var(--line);border-radius:9px;padding:6px 8px;min-width:0}.window-chip span{display:block;font-size:10.5px;color:var(--muted)}.window-chip b{display:block;font-size:13px;font-weight:900;font-variant-numeric:tabular-nums}.empty-banner{border-style:dashed}.empty-banner p{margin:6px 0 0;font-size:13px;color:var(--muted)}.empty-banner code{font-size:12px;background:var(--well);padding:1px 5px;border-radius:4px;color:var(--ink)}"
+    let css = ""
+    css.push("*{box-sizing:border-box}")
+    css.push("body{margin:0;font:15px/1.45 Roboto,system-ui,sans-serif;background:#f4e8e0}")
+    css.push("input{position:absolute;width:1px;height:1px;opacity:0}")
+    css.push(".page{--ink:#392034;--soft:#874329;--bg:#fff6ec;--paper:#fff;--track:#fff0e3;--iris:#f1eaff;--mint:#daf6ea;--leaf:#165f47;--plum:#624193;--edge:#f4e5dc;--peach:#ff743d;--purple:#8759dc;--nav:#fff;color:var(--ink);background:var(--bg);max-width:560px;margin:auto;min-height:100vh;overflow-wrap:anywhere}")
+    css.push("#theme-flip:checked~.page{--ink:#fff2f1;--soft:#f4bc9a;--bg:#1d1724;--paper:#302438;--track:#4d3232;--iris:#47335d;--mint:#163f38;--leaf:#93e9bc;--plum:#dabfff;--edge:#503c50;--peach:#ff996c;--purple:#b595ff;--nav:#251a2c}")
+    css.push("header{height:74px;padding:10px 18px;display:flex;align-items:center;gap:10px}")
+    css.push("h1,h2,h3,p{margin:0}h1{font-size:21px;letter-spacing:-.7px}h2{font-size:28px;letter-spacing:-1px}h3{font-size:19px;letter-spacing:-.45px;line-height:1.25}")
+    css.push(".logo{background:currentColor;padding:5px;width:32px;height:32px;border-radius:10px}.logo path{stroke:var(--paper)}")
+    css.push(".stamp{margin-left:auto;font-size:13px;font-weight:600;color:var(--soft)}")
+    css.push("label{cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}")
+    css.push("header label{min-width:42px;display:grid;place-items:center;height:44px;font-size:13px;font-weight:700}")
+    css.push(".theme svg{height:21px;width:21px}")
+    css.push(".all{border-radius:20px;background:#ffffff69}")
+    css.push("#tab-all:checked~.page .all{background:var(--ink);color:var(--paper)}")
+    css.push("#theme-flip:checked~.page .all{background:#513c51;color:var(--ink)}")
+    css.push("#theme-flip:focus-visible~.page .theme,#tab-all:focus-visible~.page .all,input[name=tab]:focus-visible~.page nav{outline:2px solid var(--purple)}")
+    css.push(".sky{display:none;height:298px;position:relative;isolation:isolate;color:#392034}")
+    css.push(".sky>svg{position:absolute;inset:0;z-index:-1;width:100%;height:100%}")
+    css.push(".sky header{color:#392034}.sky .logo path{stroke:#fff6ec}.sky .stamp{color:#874329}")
+    css.push("#theme-flip:checked~.page .sky>svg{filter:brightness(.56) saturate(.95) hue-rotate(320deg)}")
+    css.push("#theme-flip:checked~.page .sky,#theme-flip:checked~.page .sky header,#theme-flip:checked~.page .sky .stamp{color:#fff}")
+    css.push("#theme-flip:checked~.page .sky .logo path{stroke:#382038}")
+    css.push(".total{padding:6px 20px 0;font-size:15px;font-weight:650}.total strong{display:block;font-size:clamp(32px,10vw,44px);line-height:1.28;letter-spacing:-1.6px;font-weight:850;margin:4px 0 9px}")
+    css.push(".total .long{font-size:clamp(24px,7.5vw,34px);line-height:1.7}")
+    css.push(".delta{display:inline-block;border-radius:20px;background:#fff3d9;color:#71361c;padding:6px 14px;font-size:13px;font-weight:700}")
+    css.push("main{position:relative;padding:0 16px calc(100px + env(safe-area-inset-bottom))}")
+    css.push(".card{border-radius:23px;padding:18px;background:var(--paper);margin-bottom:14px}")
+    css.push(".card[data-tab],.heading{display:none}")
+    css.push("#tab-home:checked~.page .sky,#tab-all:checked~.page .sky,#tab-all:checked~.page .card[data-tab]{display:block}")
+    css.push("#tab-home:checked~.page .compact,#tab-all:checked~.page .compact{display:none}")
+    css.push("#tab-home:checked~.page main,#tab-all:checked~.page main{margin-top:-41px}")
+    css.push(".heading{margin:0 2px 16px}")
+    css.push(".row-between,.bar-head,.reading{display:flex;justify-content:space-between;align-items:center;gap:8px}")
+    css.push(".row-between{margin-bottom:16px}.pill{border-radius:15px;padding:5px 10px;color:var(--plum);background:var(--iris);font-weight:700;font-size:12px;text-align:center}")
+    css.push(".pill-green{color:var(--leaf);background:var(--mint)}.pill-amber,.insight-note{background:var(--track);color:var(--soft)}")
+    css.push(".rings,.week{display:flex;justify-content:space-around;gap:10px}")
+    css.push(".gauge{flex:1;text-align:center;min-width:0}.gauge>div{display:flex;align-items:center;justify-content:center;gap:9px;text-align:left;margin:6px 0 10px}")
+    css.push(".gauge b{font-size:14px}.gauge small{display:block;color:var(--soft);font-size:12px;font-weight:550}")
+    css.push(".orbit{width:74px;height:74px;border-radius:50%;display:grid;place-items:center;flex:none;background:conic-gradient(var(--peach) var(--amount),var(--track) 0)}")
+    css.push(".gauge+.gauge .orbit{background:conic-gradient(var(--purple) var(--amount),var(--iris) 0)}")
+    css.push(".orbit strong{border-radius:50%;background:var(--paper);display:grid;place-items:center;width:58px;height:58px;font-size:16px;letter-spacing:-.5px}")
+    css.push(".caption,.week small{font-size:13px;font-weight:600;color:var(--soft)}")
+    css.push(".week{padding:10px 0 0;gap:6px}.day{flex:1;min-width:0;text-align:center}.column{width:80%;max-width:36px;border-radius:10px;height:128px;background:var(--track);margin:0 auto 7px;display:flex;align-items:end}")
+    css.push(".column i{width:100%;background:#ff9d69;border-radius:9px}.day:nth-child(even) i{background:#ffbd79}.day:nth-child(3n) i{background:#a787ec}.day.peak i{background:var(--peach)}")
+    css.push(".insight-note{text-align:center;padding:9px 5px;border-radius:18px;font-size:14px;font-weight:650;margin-top:17px}")
+    css.push(".figures,.window-strip{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:14px 0}")
+    css.push(".figure,.window-chip{display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:12px 2px;border-radius:14px;background:var(--track);color:var(--soft);font-size:12px;gap:3px;font-weight:550}")
+    css.push(".figure:nth-child(2),.window-chip:nth-child(2){background:var(--iris);color:var(--plum)}.figure:nth-child(3),.window-chip:nth-child(3){background:var(--mint);color:var(--leaf)}")
+    css.push(".figure b,.window-chip b{font-size:clamp(14px,4vw,17px);letter-spacing:-.5px;color:var(--ink)}")
+    css.push(".reading,.bar-head{font-size:14px}.reading{padding:10px 0}.reading+.reading{border-top:1px solid var(--edge)}.reading b,.bar-head b{text-align:right}")
+    css.push(".reading span,.bar-sub,.kpi-sub{color:var(--soft)}")
+    css.push(".bar-track{height:10px;background:var(--track);border-radius:12px;overflow:hidden;margin-top:6px}.bar-fill{height:100%;border-radius:12px}")
+    css.push(".bar-row{margin:16px 0}.bar-zero{border-bottom:2px dotted var(--edge);padding-bottom:7px}.bar-sub,.kpi-sub{font-size:13px;margin-top:7px}")
+    css.push("nav{display:flex;position:fixed;z-index:3;bottom:0;left:0;right:0;max-width:560px;margin:auto;background:var(--nav);border-top:1px solid var(--edge);padding:5px 9px calc(5px + env(safe-area-inset-bottom))}")
+    css.push("nav label{flex:1;text-align:center;font-size:12px;font-weight:650;color:var(--soft);padding:7px 0;border-radius:18px}nav svg{display:block;margin:0 auto 4px;width:22px;height:22px}")
+    css.push("@media(max-width:370px){main{padding-left:12px;padding-right:12px}.card{padding:16px 14px}header{gap:6px;padding:10px 14px}.gauge>div{gap:6px}.gauge b{font-size:13px}.rings{gap:5px}.figure b{font-size:14px}}")
+    css.push("@media(max-width:340px){.gauge>div{flex-direction:column;text-align:center}.stamp{font-size:11px}.figures,.window-strip{grid-template-columns:1fr}.figure,.window-chip{flex-direction:row;gap:8px}.total strong{font-size:28px}}")
+    css.push("[data-tab=daily] .bar-row:nth-child(3n) .bar-fill,[data-tab=models] .bar-row:nth-child(even) .bar-fill{background:var(--peach)!important}")
+    css.push(".compare .bar-row{margin:13px 0}.compare .bar-row:first-child .bar-fill{background:var(--peach)!important}.compare .bar-row:last-child .bar-fill{background:var(--purple)!important}")
+    css.push(".compare{margin-bottom:15px}.compare .bar-track{height:15px}")
+    css.push(".gauge>small{font-size:12px;letter-spacing:-.15px}")
+    css.push("@media(prefers-reduced-motion:no-preference){.bar-fill,.column i{animation:rise .32s ease-out;transform-origin:bottom}.bar-fill{transform-origin:left;animation-name:grow}@keyframes rise{from{transform:scaleY(0)}}@keyframes grow{from{transform:scaleX(0)}}}")
+    css.push("#tab-home:checked~.page [data-tab=\"home\"]{display:block}")
+    css.push("#tab-home:checked~.page nav [for=tab-home]{color:var(--soft);background:var(--track)}")
+    css.push("#tab-quota:checked~.page [data-tab=\"quota\"]{display:block}")
+    css.push("#tab-quota:checked~.page nav [for=tab-quota]{color:var(--soft);background:var(--track)}")
+    css.push("#tab-daily:checked~.page [data-tab=\"daily\"]{display:block}")
+    css.push("#tab-daily:checked~.page nav [for=tab-daily]{color:var(--soft);background:var(--track)}")
+    css.push("#tab-models:checked~.page [data-tab=\"models\"]{display:block}")
+    css.push("#tab-models:checked~.page nav [for=tab-models]{color:var(--soft);background:var(--track)}")
+    css.push("#tab-speed:checked~.page [data-tab=\"speed\"]{display:block}")
+    css.push("#tab-speed:checked~.page nav [for=tab-speed]{color:var(--soft);background:var(--track)}")
+    css
+}
+
+fn quota_ring(label: str, pct: u64, value: str, reset: str) -> str {
+    let width = if pct > 100 { 100 } else { pct }
+    let detail = if value == "—" { "unavailable" } else { "left" }
+    let time = reset.replace("Resets ", "Reset · ")
+    "<div class=\"gauge\"><div><span class=\"orbit\" style=\"--amount:${width}%\"><strong>${html_escape(value)}</strong></span><b>${html_escape(label)}<small>${detail}</small></b></div><small>${html_escape(time)}</small></div>"
+}
+
+fn quota_overview(source: str, rings: str) -> str {
+    "<div class=\"card\" data-tab=\"home\"><div class=\"row-between\"><h3>Quota left</h3><span class=\"caption\">${html_escape(source)}</span></div><div class=\"rings\">${rings}</div></div>"
+}
+
+fn day_label(day: str) -> str {
+    if day.len() != 10 { return "—" }
+    "${month_short(day[5..7].clone())} ${strip_leading_zero(day[8..10].clone())}"
+}
+
+fn day_column(day: str, amount: str, pct: u64, peak: bool) -> str {
+    let label = if day.len() == 10 { day[8..10].clone() } else { "—" }
+    let tone = if peak { " peak" } else { "" }
+    let desc = html_escape("${day_label(day)} · ${amount}")
+    "<div class=\"day${tone}\" role=\"img\" aria-label=\"${desc}\" title=\"${desc}\"><div class=\"column\"><i style=\"height:${pct}%\"></i></div><small>${html_escape(label)}</small></div>"
+}
+
+struct WeekCard {
+    first: str
+    last: str
+    bars: str
+    note: str
+}
+
+fn week_card(data: WeekCard) -> str {
+    let first = data.first
+    let last = data.last
+    let bars = data.bars
+    let note = data.note
+    let dates = if first == last { day_label(first) } else { "${day_label(first)} – ${day_label(last)}" }
+    "<div class=\"card\" data-tab=\"home\"><div class=\"row-between\"><h3>Daily API value</h3><span class=\"caption\">${html_escape(dates)}</span></div><div class=\"week\">${bars}</div><p class=\"insight-note\">${html_escape(note)}</p></div>"
+}
+
+struct DaybreakHeader {
+    value: str
+    change: str
+    stamp: str
+}
+
+fn dashboard_shell(body_html: str, summary: DaybreakHeader) -> str {
+    let value = summary.value
+    let change = summary.change
+    let stamp = summary.stamp
+    let css = dashboard_css()
+    let amount_class = if value.len() > 8 { "long" } else { "normal" }
+    let brand = "<svg class=\"logo\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 7L10 12L5 17M12 17H19\" fill=\"none\" stroke-width=\"2.1\" stroke-linecap=\"round\"/></svg><h1>Codex</h1><span class=\"stamp\">${html_escape(stamp)}</span><label class=\"all\" for=\"tab-all\">All</label><label class=\"theme\" for=\"theme-flip\" aria-label=\"Switch theme\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"9\" stroke=\"currentColor\" fill=\"none\" stroke-width=\"2\"/><path fill=\"currentColor\" d=\"M12 3a9 9 0 0 0 0 18Z\"/></svg></label>"
+    let art = "<svg aria-hidden=\"true\" preserveAspectRatio=\"none\" viewBox=\"0 0 390 296\" width=\"100%\" height=\"100%\" xmlns=\"http://www.w3.org/2000/svg\"><defs><linearGradient id=\"sk\" x1=\"0%\" y1=\"0%\" x2=\"0%\" y2=\"100%\"><stop stop-color=\"#ffedcf\"/><stop offset=\"100%\" stop-color=\"#ffa872\"/></linearGradient></defs><rect x=\"0\" y=\"0\" width=\"390\" height=\"296\" rx=\"0\" fill=\"url(#sk)\"/><circle cx=\"304\" cy=\"159\" r=\"53\" fill=\"#fff9be\" stroke=\"none\" stroke-width=\"1\"/><path d=\"M244.0 159.0L231.0 159.0\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M245.15 147.29L232.4 144.76\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M248.57 136.04L236.56 131.06\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M254.11 125.67L243.3 118.44\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M261.57 116.57L252.38 107.38\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M270.67 109.11L263.44 98.3\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M281.04 103.57L276.06 91.56\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M292.29 100.15L289.76 87.4\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M304.0 99.0L304.0 86.0\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M315.71 100.15L318.24 87.4\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M326.96 103.57L331.94 91.56\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M337.33 109.11L344.56 98.3\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M346.43 116.57L355.62 107.38\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M353.89 125.67L364.7 118.44\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M359.43 136.04L371.44 131.06\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M362.85 147.29L375.6 144.76\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M364.0 159.0L377.0 159.0\" fill=\"none\" stroke=\"#fff5c1\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M204 130q5 -1 7 4q3 -5 8 -4\" fill=\"none\" stroke=\"#814130\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M231 100q5 -1 7 4q3 -5 8 -4\" fill=\"none\" stroke=\"#814130\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M180 113q5 -1 7 4q3 -5 8 -4\" fill=\"none\" stroke=\"#814130\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M0 241Q64 205 114 213L213 178L238 190L283 166L310 182L390 146V296H0Z\" fill=\"#ed7961\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M0 187Q64 197 135 228Q203 254 269 210Q325 175 390 198V296H0Z\" fill=\"#ab5080\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M0 227Q53 198 125 231T270 227Q341 194 390 215V296H0Z\" fill=\"#673c73\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M281 203Q160 232 229 232Q347 231 170 285H30Q66 256 209 247Q262 242 212 239Q144 232 281 203\" fill=\"#ffce8d\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M7 228l7 -30l7 30Z\" fill=\"#673c73\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M28 226l7 -42l7 42Z\" fill=\"#673c73\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M47 227l7 -22l7 22Z\" fill=\"#673c73\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M350 214l7 -25l7 25Z\" fill=\"#673c73\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M371 218l7 -43l7 43Z\" fill=\"#673c73\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /><path d=\"M317 218l7 -17l7 17Z\" fill=\"#673c73\" stroke=\"none\" stroke-width=\"1\" stroke-linecap=\"round\" stroke-linejoin=\"round\" /></svg>"
+    let page = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"codex-usage-public-safe\" content=\"1\"><title>Codex-usage</title><style>${css}</style></head><body>"
+    page.push("<input type=\"checkbox\" id=\"theme-flip\" aria-label=\"Dark theme\"><input type=\"radio\" name=\"tab\" aria-label=\"Home\" id=\"tab-home\" checked><input type=\"radio\" name=\"tab\" aria-label=\"Quota\" id=\"tab-quota\"><input type=\"radio\" name=\"tab\" aria-label=\"Daily\" id=\"tab-daily\"><input type=\"radio\" name=\"tab\" aria-label=\"Models\" id=\"tab-models\"><input type=\"radio\" name=\"tab\" aria-label=\"Speed\" id=\"tab-speed\"><input type=\"radio\" name=\"tab\" aria-label=\"All\" id=\"tab-all\">")
+    page.push("<div class=\"page\"><div class=\"compact\"><header>${brand}</header></div>")
+    page.push("<div class=\"sky\">${art}<header>${brand}</header><div class=\"total\">API value · last 7 days<strong class=\"${amount_class}\">${html_escape(value)}</strong><span class=\"delta\">${html_escape(change)}</span></div></div>")
+    page.push("<main><h2 class=\"heading\" data-tab=\"quota\">Quota</h2><h2 class=\"heading\" data-tab=\"daily\">Daily</h2><h2 class=\"heading\" data-tab=\"models\">Models</h2><h2 class=\"heading\" data-tab=\"speed\">Speed</h2>${body_html}</main>")
+    page.push("<nav aria-label=\"Dashboard\"><label for=\"tab-home\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 10 12 3 21 10V21H15V14H9V21H3Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Home</label><label for=\"tab-quota\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 18A10 10 0 1 1 21 18H3M12 13 17 8\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Quota</label><label for=\"tab-daily\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 20V12H7V20ZM11 20V4H14V20ZM18 20V9H21V20Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Daily</label><label for=\"tab-models\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 3 22 8 12 13 2 8ZM2 12 12 17 22 12M2 16 12 21 22 16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Models</label><label for=\"tab-speed\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M13 2 4 14H11L10 22 20 9H13Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>Speed</label></nav></div></body></html>")
+    page
 }
 
 fn tag_card(card_html: str, tab: str) -> str {
     card_html.replace("<div class=\"card insight\">", "<div class=\"card insight\" data-tab=\"${tab}\">")
 }
 
-fn dashboard_shell(body_html: str) -> str {
-    let css = dashboard_css()
-    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"codex-usage-public-safe\" content=\"1\"><title>Codex-usage</title><style>${css}</style></head><body><input type=\"checkbox\" id=\"theme-flip\"><div class=\"page\"><div class=\"wrap\"><header class=\"hero\"><span class=\"tape\" aria-hidden=\"true\"></span><div class=\"brand-badge\"><span class=\"brand-icon\" aria-hidden=\"true\">&#10035;</span><h1>Codex-usage</h1></div><div><span class=\"plan-pill\">Native Blood · v1.0.0</span></div><p class=\"sub\">Usage &amp; quota summary · private logs stay on device</p><label for=\"theme-flip\" class=\"theme-btn\" aria-label=\"Switch theme\">&#9680; Theme</label></header><input type=\"radio\" name=\"tab\" id=\"tab-all\" class=\"tab-radio\" checked><input type=\"radio\" name=\"tab\" id=\"tab-home\" class=\"tab-radio\"><input type=\"radio\" name=\"tab\" id=\"tab-quota\" class=\"tab-radio\"><input type=\"radio\" name=\"tab\" id=\"tab-daily\" class=\"tab-radio\"><input type=\"radio\" name=\"tab\" id=\"tab-models\" class=\"tab-radio\"><input type=\"radio\" name=\"tab\" id=\"tab-speed\" class=\"tab-radio\"><nav class=\"tabs\" aria-label=\"Dashboard sections\"><label for=\"tab-all\">All</label><label for=\"tab-home\">Home</label><label for=\"tab-quota\">Quota</label><label for=\"tab-daily\">Daily</label><label for=\"tab-models\">Models</label><label for=\"tab-speed\">Speed</label></nav><div class=\"cards-grid\">${body_html}</div></div></div></body></html>\n"
+fn meter_ring(label: str, reading: Option<Window>, now: std.time.Timestamp) -> str {
+    let .Some(w) = reading else { return quota_ring(label, 0, "—", "No reading") }
+    let reset = std.time.Timestamp { ns: w.reset.to_i64() * 1000000000 }
+    if reset.ns <= now.ns { return quota_ring(label, 0, "—", "Reading expired") }
+    let left = if w.used < 100.0 { 100.0 - w.used } else { 0.0 }
+    let time = "Reset · ${std.time.format_civil(std.time.utc(reset), "%b %d, %H:%M")} UTC"
+    quota_ring(label, (left + 0.5).to_u64(), fmt_pct_f64(left).replace(".0%", "%"), time)
+}
+
+fn comparison(b: PeriodBridge) -> str {
+    let peak = if b.recent_cost > b.prior_cost { b.recent_cost } else { b.prior_cost }
+    let recent = if peak > 0.0 { (100.0 * b.recent_cost / peak + 0.5).to_u64() } else { 0 }
+    let prior = if peak > 0.0 { (100.0 * b.prior_cost / peak + 0.5).to_u64() } else { 0 }
+    let last = view_bar("Recent ${b.recent_days}d", money(b.recent_cost), recent, "#ff743d")
+    let prev = view_bar("Prior ${b.prior_days}d", money(b.prior_cost), prior, "#8759dc")
+    "<div class=\"compare\">${last}${prev}</div>"
+}
+
+fn weekly_change(b: PeriodBridge) -> str {
+    if b.recent_days == 0 { return "No daily readings" }
+    if b.prior_days < 7 { return "${b.recent_days} days recorded" }
+    if b.prior_cost <= 0.0 { return "Prior week · $0.00" }
+    let sign = if b.delta_cost < 0.0 { "−" } else { "+" }
+    let diff = if b.delta_cost < 0.0 { -b.delta_cost } else { b.delta_cost }
+    let percent_text = fmt_pct_f64(diff * 100.0 / b.prior_cost)
+    if percent_text == "0.0%" { return "Steady vs prior week" }
+    "${sign}${percent_text} vs prior week"
+}
+
+fn render_week_chart(days: Map<str, UsageSummary>) -> str {
+    let keys = days.keys_view().to_vec()
+    keys.sort()
+    let n = keys.len()
+    if n == 0 { return "" }
+    let start = if n > 7 { n - 7 } else { 0 }
+    let peak = 0.0
+    let best = start
+    let i = start
+    while i < n {
+        if days.get_view(keys[i]) is .Some(s) {
+            if s.cost > peak { best = i; peak = s.cost }
+        }
+        i = i + 1
+    }
+    let bars = ""
+    i = start
+    while i < n {
+        if days.get_view(keys[i]) is .Some(s) {
+            let width = if peak > 0.0 { (s.cost * 100.0 / peak + 0.5).to_u64() } else { 0 }
+            let height = if width == 0 && s.cost > 0.0 { 1 } else { width }
+            bars.push(day_column(keys[i], money(s.cost), height, s.cost == peak))
+        }
+        i = i + 1
+    }
+    let insight = if peak <= 0.0 { "No API value recorded" } else { "Peak · ${day_label(keys[best])} · ${money(peak)}" }
+    week_card(WeekCard { first: keys[start].clone(), last: keys[n - 1].clone(), bars, note: insight })
 }
 
 fn quota_tone_color(left_pct: f64, healthy: str) -> str {
@@ -142,7 +331,7 @@ fn render_daily_bars(days: Map<str, UsageSummary>, max_days: u64) -> str {
                 out.push(view_zero_bar(short_day))
             } else {
                 let pct = if peak > 0.0 { (s.cost * 100.0 / peak + 0.5).to_u64() } else { 0 }
-                out.push(view_bar(short_day, money(s.cost), pct, "#2563eb"))
+                out.push(view_bar(short_day, money(s.cost), pct, "#8959da"))
             }
         }
         k = k + 1
@@ -184,7 +373,8 @@ fn render_group_bars(items: Map<str, UsageSummary>, color: str, limit: u64) -> s
         remaining = next_rem
         if items.get_view(best_key) is .Some(s) {
             let pct = if total_cost > 0.0 { (s.cost * 100.0 / total_cost + 0.5).to_u64() } else { 0 }
-            let val = "${priced_value(s)} (${fmt_commas(s.calls)})"
+            let share = if pct == 0 && s.cost > 0.0 { "<1%" } else { "${pct}%" }
+            let val = "${share} · ${priced_value(s)} (${fmt_commas(s.calls)})"
             out.push(view_bar(best_key, val, pct, color))
             shown = shown + 1
         }
@@ -256,7 +446,7 @@ pub fn render_mobile_dashboard(inp: DashboardInput) -> str {
     let s = inp.summary
     if s.calls == 0 && inp.history_rows == 0 {
         let empty = "<div class=\"card empty-banner\"><div class=\"row-between\"><h3>No usage recorded yet</h3><span class=\"pill pill-amber\">getting started</span></div><p>Run <code>codex-publish</code> after using Codex CLI to record your first usage snapshot and populate this dashboard.</p></div>"
-        return dashboard_shell(empty)
+        return dashboard_shell(empty, DaybreakHeader { value: "—", change: "No readings", stamp: "" })
     }
 
     let cache_saved = s.cost_uncached - s.cost
@@ -265,21 +455,21 @@ pub fn render_mobile_dashboard(inp: DashboardInput) -> str {
     let warn_note = if !inp.quality { view_note("Some local records need review. Daily history is preserved.") } else { "" }
     let c_hero = view_card(CardArgs {
         title: "Lifetime Overview",
-        contents: "${view_figures3(FigPair { value: money(s.cost), label: "API value" }, FigPair { value: money(cache_saved), label: "Cache saved" }, FigPair { value: fmt_compact_u64(s.total), label: "Tokens" })}${view_line("Total calls", fmt_commas(s.calls))}${view_line("Recorded days", "${days_count}")}${view_line("Today on this phone", "${fmt_commas(inp.breakdown.today.calls)} calls · ${priced_value(inp.breakdown.today)}")}${unpriced_row}${warn_note}",
+        contents: "${view_figures3(FigPair { value: money(s.cost), label: if s.unpriced > 0 { "Priced only" } else { "API value" } }, FigPair { value: money(cache_saved), label: "Cache saved" }, FigPair { value: fmt_compact_u64(s.total), label: "Tokens" })}${view_line("Total calls", fmt_commas(s.calls))}${view_line("Recorded days", "${days_count}")}${view_line("Today on this phone", "${fmt_commas(inp.breakdown.today.calls)} calls · ${priced_value(inp.breakdown.today)}")}${unpriced_row}${warn_note}",
         badge: "CLI ${inp.version}",
         tone: "blue",
     })
 
     let q_badge = if inp.meter.live { "live" } else if inp.meter.measured != "" { "saved" } else { "offline" }
     let q_tone = if inp.meter.live { "green" } else { "amber" }
-    let short_bar = render_quota_window("5-hour", inp.meter.short, "#2563eb", inp.now)
-    let week_bar = render_quota_window("Weekly", inp.meter.week, "#059669", inp.now)
+    let short_bar = render_quota_window("5-hour", inp.meter.short, "#8959da", inp.now)
+    let week_bar = render_quota_window("Weekly", inp.meter.week, "#fd7942", inp.now)
     let credits_line = if inp.meter.reset_credits is .Some(n) { view_line("Reset credits", "${n}") } else { "" }
     let plan_line = view_line("Plan", clean_label(inp.meter.plan, "unknown"))
     let c_quota = view_card(CardArgs {
         title: "Live Quota",
         contents: "${short_bar}${week_bar}${plan_line}${credits_line}${view_line("Bonus refills", "${inp.reset_increases}")}",
-        badge: q_badge,
+        badge: q_badge.clone(),
         tone: q_tone,
     })
 
@@ -296,7 +486,7 @@ pub fn render_mobile_dashboard(inp: DashboardInput) -> str {
     } else { "" }
     let c_chart = view_card(CardArgs {
         title: "Daily Spend",
-        contents: "${chart_header}${render_daily_bars(inp.breakdown.days, 14)}",
+        contents: "${chart_header}${render_daily_bars(inp.chart_days, 14)}",
         badge: "14 days",
         tone: "blue",
     })
@@ -309,7 +499,7 @@ pub fn render_mobile_dashboard(inp: DashboardInput) -> str {
     let c_bridge = if br.recent_days > 0 || br.prior_days > 0 {
         view_card(CardArgs {
             title: "7-Day Trend",
-            contents: "${view_figures3(FigPair { value: money(br.recent_cost), label: "Recent ${br.recent_days}d" }, FigPair { value: money(br.prior_cost), label: "Prior ${br.prior_days}d" }, FigPair { value: b_delta.clone(), label: "Change" })}${view_line("Calls (prior → recent)", "${fmt_commas(br.prior_calls)} → ${fmt_commas(br.recent_calls)}")}${view_line("Cache hit (prior → recent)", "${br.prior_cache_hit} → ${br.recent_cache_hit}")}${view_line("Tokens (prior → recent)", "${fmt_compact_u64(br.prior_tokens)} → ${fmt_compact_u64(br.recent_tokens)}")}",
+            contents: "${comparison(br)}${view_line("Calls (prior → recent)", "${fmt_commas(br.prior_calls)} → ${fmt_commas(br.recent_calls)}")}${view_line("Cache hit (prior → recent)", "${br.prior_cache_hit} → ${br.recent_cache_hit}")}${view_line("Tokens (prior → recent)", "${fmt_compact_u64(br.prior_tokens)} → ${fmt_compact_u64(br.recent_tokens)}")}",
             badge: b_delta,
             tone: b_tone,
         })
@@ -319,7 +509,7 @@ pub fn render_mobile_dashboard(inp: DashboardInput) -> str {
     let hit = "${ins.cache_hit_x10 / 10}.${ins.cache_hit_x10 % 10}%"
     let c_mix = view_card(CardArgs {
         title: "Cache & Model Mix",
-        contents: "${view_figures3(FigPair { value: hit.clone(), label: "Cache hit" }, FigPair { value: money(ins.avg_cost_per_day), label: "Avg / day" }, FigPair { value: fmt_commas(ins.avg_calls_per_day), label: "Calls / day" })}${view_line("Cache saved", money(ins.cache_saved))}${view_line("Avg tokens per call", fmt_compact_u64(ins.avg_tokens_per_call))}${render_group_bars(inp.breakdown.models, "#2563eb", 8)}${view_note("Top models by estimated API value (calls in parentheses).")}",
+        contents: "${view_figures3(FigPair { value: hit.clone(), label: "Cache hit" }, FigPair { value: money(ins.avg_cost_per_day), label: "Avg / day" }, FigPair { value: fmt_commas(ins.avg_calls_per_day), label: "Calls / day" })}${view_line("Cache saved", money(ins.cache_saved))}${view_line("Avg tokens per call", fmt_compact_u64(ins.avg_tokens_per_call))}${render_group_bars(inp.breakdown.models, "#8959da", 8)}${view_note("Top models by estimated API value (calls in parentheses).")}",
         badge: "${hit} hit",
         tone: "green",
     })
@@ -358,7 +548,14 @@ pub fn render_mobile_dashboard(inp: DashboardInput) -> str {
         tone: "blue",
     })
 
-    dashboard_shell("${tag_card(c_hero, "home")}${tag_card(c_quota, "quota")}${tag_card(c_chart, "daily")}${tag_card(c_bridge, "daily")}${tag_card(c_mix, "models")}${tag_card(c_caps, "quota")}${tag_card(c_5h, "daily")}${tag_card(c_speed, "speed")}")
+    let rings = "${meter_ring("5 hours", inp.meter.short, inp.now)}${meter_ring("Weekly", inp.meter.week, inp.now)}"
+    let plan = if inp.meter.plan == "plus" { "Plus" } else { clean_label(inp.meter.plan, "Codex") }
+    let source = "${plan} · ${q_badge}"
+    let overview = quota_overview(source, rings)
+    let chart = render_week_chart(inp.chart_days)
+    let stamp = if inp.checked.len() >= 10 { day_label(inp.checked[0..10].clone()) } else { "" }
+    let change = if br.recent_days == 0 && inp.chart_days.len() > 0 { "Local readings" } else { weekly_change(br) }
+    dashboard_shell("${overview}${chart}${tag_card(c_hero, "home")}${tag_card(c_quota, "quota")}${tag_card(c_chart, "daily")}${tag_card(c_bridge, "daily")}${tag_card(c_mix, "models")}${tag_card(c_caps, "quota")}${tag_card(c_5h, "daily")}${tag_card(c_speed, "speed")}", DaybreakHeader { value: money(cw.total_7d), change, stamp })
 }
 
 test "dashboard renders key cards with zero JS and public-safe marker" {
@@ -380,6 +577,7 @@ test "dashboard renders key cards with zero JS and public-safe marker" {
         win5h: SavedWindowStats { observations: 0, latest_tokens: 0, median_tokens: 0, p95_tokens: 0, min_tokens: 0, max_tokens: 0, avg_tokens: 0, cost_observations: 0, latest_cost: 0.0, median_cost: 0.0, p95_cost: 0.0, min_cost: 0.0, max_cost: 0.0, avg_cost: 0.0 },
         insights: UsageInsights { days: 5, calls: 100, tokens: 105000, fresh: 10000, cached: 90000, cost: 1.0, cache_saved: 2.0, avg_calls_per_day: 20, avg_tokens_per_call: 1050, avg_cost_per_day: 0.2, cache_hit_x10: 900 },
         bridge: PeriodBridge { prior_days: 7, recent_days: 7, prior_calls: 50, recent_calls: 50, prior_tokens: 50000, recent_tokens: 55000, prior_cost: 0.6, recent_cost: 0.4, prior_cache_hit: "88.0%", recent_cache_hit: "92.0%", delta_cost: -0.2 },
+        chart_days: Map.new<str, UsageSummary>(),
         chart_windows: ChartWindows { range_label: "Dec 15–28", total_7d: 0.4, total_14d: 1.0, avg_14d: 0.07, total_30d: 1.0 },
         caps: CapTotals { short_count: 1, week_count: 1, short_avg_usd_per_point: 0.5, week_avg_usd_per_point: 1.0 },
         reset_increases: 0, plan_periods: 2, activity: [], now,
@@ -393,4 +591,28 @@ test "dashboard renders key cards with zero JS and public-safe marker" {
     assert page.contains("-$0.20")
     assert page.contains("Cache &amp; Model Mix")
     assert page.contains("Speed &amp; Tools")
+}
+
+test "Daybreak renders a safe empty chart and distinguishes unavailable quota" {
+    let missing = quota_ring("Weekly", 0, "—", "No reading")
+    assert missing.contains("unavailable")
+    assert !missing.contains(">0%<")
+    let zero = day_column("2026-12-27", "$0.00", 0, false)
+    assert zero.contains("height:0%")
+    assert zero.contains("Dec 27")
+    let page = dashboard_shell("", DaybreakHeader { value: "$0.00", change: "<missing>", stamp: "" })
+    assert page.contains("&lt;missing&gt;")
+    assert page.contains("tab-home")
+    assert page.contains("theme-flip")
+    assert !page.contains("<script")
+}
+
+test "saved daily chart includes zero days and agrees with the comparison" {
+    let data = HistoryData { header: ["day", "cost"], rows: [["2026-12-26", "0"], ["2026-12-27", "5.50"]], valid: true }
+    let days = saved_daily_values(data)
+    assert compute_chart_windows(days).total_7d == compute_weekly_bridge(data).recent_cost
+    let chart = render_week_chart(days)
+    assert chart.contains("Peak · Dec 27 · $5.50")
+    assert chart.contains("height:0%")
+    assert chart.contains("height:100%")
 }

@@ -132,7 +132,9 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     // Compute dashboard analytics
     let bridge = compute_weekly_bridge(days)
     let ins = daily_insights(data.days)
-    let cw = compute_chart_windows(data.days)
+    let saved_days = saved_daily_values(days)
+    let chart_days = if saved_days.len() > 0 { saved_days } else { data.days.clone() }
+    let cw = compute_chart_windows(chart_days)
     let w5 = saved_window_stats(history)
     let cap_totals = summarize_caps(caps_data)
     let resets = count_reset_increases(history)
@@ -158,6 +160,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
         insights: ins,
         bridge,
         chart_windows: cw,
+        chart_days,
         caps: cap_totals,
         reset_increases: resets,
         plan_periods: plan_data.periods.rows.len(),

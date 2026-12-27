@@ -612,3 +612,18 @@ test "saved five-hour stats, bridge, and resets behave accurately" {
         ["9", "acct-a", "2000", "plus"], ["12", "acct-b", "2000", "plus"]]
     assert count_reset_increases(HistoryData { header: rh, rows: rrows, valid: true }) == 1
 }
+
+// Chart values use the same daily records as the comparison, even on a partial scan.
+pub fn saved_daily_values(data: HistoryData) -> Map<str, UsageSummary> {
+    let values = Map.new<str, UsageSummary>()
+    let h = data.header.view_of()
+    let date_col = column(h, "day")
+    for row in data.rows {
+        let day = cell(row.view_of(), date_col)
+        if day.len() != 10 { continue }
+        let s = empty_summary()
+        s.cost = analytics_f64(row.view_of(), h, "cost")
+        values.insert(day, s)
+    }
+    values
+}
