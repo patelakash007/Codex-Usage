@@ -41,6 +41,9 @@ fn build_session_stats(calls: [CodexCallSample], drows: [DailyRow]) -> SessionSt
     }
     let current_streak: u64 = 0
     let si = drows.len()
+    // If today has not had its first call yet (e.g. just after midnight), keep
+    // counting the active streak from yesterday instead of resetting to 0d.
+    if si > 1 && drows[si - 1].calls == 0 { si = si - 1 }
     while si > 0 {
         si = si - 1
         if drows[si].calls > 0 { current_streak = current_streak + 1 } else { break }
@@ -49,7 +52,7 @@ fn build_session_stats(calls: [CodexCallSample], drows: [DailyRow]) -> SessionSt
     let medium: u64 = 0
     let low: u64 = 0
     let xhigh: u64 = 0
-    let other: u64 = 0
+    let max_e: u64 = 0
     i = 0
     while i < calls.len() {
         let e = calls[i].effort
@@ -57,7 +60,7 @@ fn build_session_stats(calls: [CodexCallSample], drows: [DailyRow]) -> SessionSt
         else if e == "medium" { medium = medium + 1 }
         else if e == "low" { low = low + 1 }
         else if e == "xhigh" { xhigh = xhigh + 1 }
-        else { other = other + 1 }
+        else if e == "max" { max_e = max_e + 1 }
         i = i + 1
     }
     let total_calls = calls.len()
@@ -69,7 +72,7 @@ fn build_session_stats(calls: [CodexCallSample], drows: [DailyRow]) -> SessionSt
         effort_medium_x10: pct_x10_ratio(medium, total_calls),
         effort_low_x10: pct_x10_ratio(low, total_calls),
         effort_xhigh_x10: pct_x10_ratio(xhigh, total_calls),
-        effort_other_x10: pct_x10_ratio(other, total_calls),
+        effort_max_x10: pct_x10_ratio(max_e, total_calls),
     }
 }
 
@@ -77,11 +80,11 @@ fn empty_session_stats() -> SessionStats {
     SessionStats {
         sessions: 0, median_session_sec: 0, current_streak: 0,
         effort_high_x10: 0, effort_medium_x10: 0, effort_low_x10: 0,
-        effort_xhigh_x10: 0, effort_other_x10: 0,
+        effort_xhigh_x10: 0, effort_max_x10: 0,
     }
 }
 
-test "session clustering keeps same-second parallel calls in one session" {
+test "session clustering keeps same-second parallel calls and overnight streaks" {
     let stamps: Vec<u64> = [1000, 1000, 1600, 4000, 4600]
     let calls = Vec.new<CodexCallSample>()
     let i: u64 = 0
@@ -89,15 +92,21 @@ test "session clustering keeps same-second parallel calls in one session" {
         let ts = stamps[i]
         calls.push(CodexCallSample {
             session_number: 1, chat_number: 1, task_id: 1, ts_sec: ts, day_local: "2026-12-29", hour_local: 12,
-            model: "m", effort: "high", variant_label: "m · high",
+            model: "m", effort: if i == 4 { "unspecified" } else { "max" }, variant_label: "m · max",
             fresh_in: 100, cache_read: 900, out: 50, thinking: 20, visible: 30, total: 1050,
             cache_writes: 0, known_price: true, cost_micro: 1000, uncached_micro: 2000,
             rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
         })
         i = i + 1
     }
-    let st = build_session_stats(calls.view_of(), [])
+    let drows: Vec<DailyRow> = [
+        DailyRow { day: "2026-12-28", rate: "r", calls: 5, fresh_in: 0, cache_read: 0, out: 0, thinking: 0, visible: 0, total_tokens: 0, cost_x10000: 0, cost_uncached_x10000: 0, cost_fresh_x10000: 0, cost_cache_x10000: 0, cost_thinking_x10000: 0, cost_visible_x10000: 0, cache_saved_x10000: 0, unpriced: 0 },
+        DailyRow { day: "2026-12-29", rate: "r", calls: 3, fresh_in: 0, cache_read: 0, out: 0, thinking: 0, visible: 0, total_tokens: 0, cost_x10000: 0, cost_uncached_x10000: 0, cost_fresh_x10000: 0, cost_cache_x10000: 0, cost_thinking_x10000: 0, cost_visible_x10000: 0, cache_saved_x10000: 0, unpriced: 0 },
+        DailyRow { day: "2026-12-30", rate: "r", calls: 0, fresh_in: 0, cache_read: 0, out: 0, thinking: 0, visible: 0, total_tokens: 0, cost_x10000: 0, cost_uncached_x10000: 0, cost_fresh_x10000: 0, cost_cache_x10000: 0, cost_thinking_x10000: 0, cost_visible_x10000: 0, cache_saved_x10000: 0, unpriced: 0 },
+    ]
+    let st = build_session_stats(calls.view_of(), drows.view_of())
     assert st.sessions == 2
     assert st.median_session_sec == 600
-    assert st.effort_high_x10 == 1000
+    assert st.current_streak == 2
+    assert st.effort_max_x10 == 800
 }

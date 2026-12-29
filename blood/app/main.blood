@@ -8,7 +8,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     let root = if args.len() >= 1 { args[0] } else { "." }
     let stage = if args.len() >= 2 { args[1] } else { root }
 
-    let lock = std.sys.Fs.lock_path("${root}/.refresh.lock")?
+    let lock = std.sys.Fs.lock_path("${root}/refresh")?
     defer { lock.release() }
 
     let log_root = default_logs()
@@ -78,17 +78,18 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
 
     let summary = summarize_samples(scan.calls.view_of())
     let local_5h = window_summary(scan.calls.view_of(), now_sec, 18000)
-    let hsummary = summarize_history_rows(hrows)
-    let bridge = compute_weekly_bridge(drows.view_of())
 
-    // Append the reading and persist history.csv.
-    let fields = check_fields(summary, local_5h, meter, stamp, version, rate, quality)
+    // Append the current reading and re-parse history so every downstream
+    // calculation uses the fresh live snapshot (never one run stale).
+    let fields = check_fields(summary, local_5h, meter, stamp, version, rate, scan.supported_sessions, quality)
     append_reading(mut history, fields)
     let history_out_text = history_text(history)
     atomic_text("${root}/history.csv", history_out_text)?
+    let final_hrows = parse_history_table(std.bytes.of_str(history_out_text).view_of())
+    let hsummary = summarize_history_rows(final_hrows)
 
-    // Merge existing and newly measured cap intervals.
-    let cap_result = build_cap_history(hrows.view_of(), scan, crows, rate, quality)
+    // Merge existing and newly measured cap intervals (applying sanity floors).
+    let cap_result = build_cap_history(final_hrows.view_of(), scan, crows, rate, quality)
     if cap_result.count > 0 {
         atomic_text("${root}/cap_history.csv", cap_result.text)?
     }
@@ -107,7 +108,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
         plan_rows
     }
 
-    // Merge daily history and archive changed snapshots.
+    // Merge daily history before computing the 7-day bridge and insights.
     let old_daily_text = read_text("${root}/daily_history.csv")
     let merged_daily = merge_scan_into_daily_csv(drows, scan.calls.view_of(), rate, today_str)
     let daily_final_text = if quality { merged_daily.clone() } else { history_text(days_data) }
@@ -121,9 +122,10 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
         atomic_text("${root}/daily_history.csv", merged_daily)?
     }
     let final_drows = parse_daily_table(std.bytes.of_str(daily_final_text).view_of())
+    let bridge = compute_weekly_bridge(final_drows.view_of())
 
     // Insights and dashboard.
-    let bundle = build_codex_insights(scan, plan_rows_final.view_of(), hrows.view_of(), final_drows.view_of(), final_caps.view_of(), now_sec, today_str, plan_name)
+    let bundle = build_codex_insights(scan, plan_rows_final.view_of(), final_hrows.view_of(), final_drows.view_of(), final_caps.view_of(), now_sec, today_str, plan_name)
     let today_cache_note = fmt_cache_vs_avg_short(bundle.discoveries.today_cache)
     let findings_res = regenerate_findings_md(FindingsInput {
         existing: existing_findings,
@@ -131,7 +133,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
         version: version.clone(),
         live_ok: meter.live,
         meter: meter.clone(),
-        rows: hrows.len(),
+        rows: final_hrows.len(),
         latest_calls: summary.calls,
         latest_life_tokens: summary.total,
         latest_life_usd_x10000: summary.cost_x10000,

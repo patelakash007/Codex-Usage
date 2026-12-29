@@ -11,13 +11,6 @@ pub struct CsvField {
     pub eof: bool
 }
 
-fn csv_skip_header(data: [u8]) -> u64 {
-    let n = data.len()
-    let i: u64 = 0
-    while i < n && data[i] != 10 { i = i + 1 }
-    if i < n { i + 1 } else { n }
-}
-
 fn csv_skip_blank_rows(data: [u8], pos: u64) -> u64 {
     let n = data.len()
     let p = pos
@@ -393,7 +386,9 @@ fn upsert_row(mut data: HistoryData, fields: Map<str, str>, keys: [str]) {
 
 test "CSV scanner handles quoted commas, CRLF, and final EOF field" {
     let raw = std.bytes.of_str("a,b,c\r\n   \t \r\n\"x,1\",\"y\",\"z_eof\"\r\n\t   \r")
-    let pos = csv_skip_blank_rows(raw.view_of(), csv_skip_header(raw.view_of()))
+    let (hdr, after_hdr) = read_csv_header_cols(raw.view_of())
+    assert hdr.len() == 3 && hdr[0] == "a" && hdr[2] == "c"
+    let pos = csv_skip_blank_rows(raw.view_of(), after_hdr)
     let f0 = csv_next_field(raw.view_of(), pos)
     assert csv_field_str(raw.view_of(), f0.start, f0.end) == "x,1"
     assert !f0.row_end

@@ -52,7 +52,95 @@ fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, co
     }
 }
 
+@derive(Copy)
+struct CycleSpan {
+    start_sec: u64
+    end_sec: u64
+    as_of_sec: u64
+}
+
+fn parse_rfc3339_sec(raw: str) -> u64 {
+    if raw == "" { return 0 }
+    if (try std.time.parse_rfc3339(raw)).ok() is .Some(ts) {
+        if ts.ns > 0 { return (ts.ns / 1000000000).to_u64() }
+    }
+    0
+}
+
+fn sort_cycle_spans(spans: Vec<CycleSpan>) -> Vec<CycleSpan> {
+    let n = spans.len()
+    let used = Vec.filled<bool>(n, false)
+    let out = Vec.with_capacity<CycleSpan>(n)
+    let k: u64 = 0
+    while k < n {
+        let best: u64 = std.u64.MAX
+        let j: u64 = 0
+        while j < n {
+            if !used[j] && (best == std.u64.MAX || spans[j].start_sec < spans[best].start_sec
+                || (spans[j].start_sec == spans[best].start_sec && spans[j].end_sec < spans[best].end_sec)) {
+                best = j
+            }
+            j = j + 1
+        }
+        if best != std.u64.MAX {
+            used[best] = true
+            out.push(spans[best])
+        }
+        k = k + 1
+    }
+    out
+}
+
+// Collect real non-overlapping Weekly windows from plan_history (using true
+// start_utc..end_utc so early/reset-credit windows never fabricate fake 7d spans).
+fn plan_weekly_spans(plan_rows: [PlanRow]) -> Vec<CycleSpan> {
+    let dedup = Vec.new<CycleSpan>()
+    let pi: u64 = 0
+    while pi < plan_rows.len() {
+        let r = plan_rows[pi]
+        if r.window == "Weekly" {
+            let s = parse_rfc3339_sec(r.start_utc)
+            let e = parse_rfc3339_sec(r.end_utc)
+            let asof = parse_rfc3339_sec(r.as_of_utc)
+            if s > 1600000000 && e > s && e < 4102444800 {
+                let matched = false
+                let k: u64 = 0
+                while k < dedup.len() {
+                    let cur = dedup[k]
+                    let diff = if s > cur.start_sec { s - cur.start_sec } else { cur.start_sec - s }
+                    if diff < 3600 {
+                        matched = true
+                        if asof > cur.as_of_sec || (asof == cur.as_of_sec && e < cur.end_sec) {
+                            dedup[k] = CycleSpan { start_sec: s, end_sec: e, as_of_sec: asof }
+                        }
+                        break
+                    }
+                    k = k + 1
+                }
+                if !matched {
+                    dedup.push(CycleSpan { start_sec: s, end_sec: e, as_of_sec: asof })
+                }
+            }
+        }
+        pi = pi + 1
+    }
+    let sorted = sort_cycle_spans(dedup)
+    let i: u64 = 0
+    while i + 1 < sorted.len() {
+        if sorted[i].end_sec > sorted[i + 1].start_sec {
+            let cur = sorted[i]
+            sorted[i] = CycleSpan { start_sec: cur.start_sec, end_sec: sorted[i + 1].start_sec, as_of_sec: cur.as_of_sec }
+        }
+        i = i + 1
+    }
+    sorted
+}
+
 fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCallSample], now_sec: u64) -> MeterWeekPair needs { std.sys.Clock } {
+    let week_sec: u64 = 604800
+    let grace_sec: u64 = 120
+    let spans = plan_weekly_spans(plan_rows)
+
     let resets = Vec.new<u64>()
     let i: u64 = 0
     while i < hrows.len() {
@@ -69,65 +157,94 @@ fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCal
         }
         i = i + 1
     }
-    let pi: u64 = 0
-    while pi < plan_rows.len() {
-        if plan_rows[pi].window == "Weekly" {
-            if (try std.time.parse_rfc3339(plan_rows[pi].end_utc)).ok() is .Some(ts) {
-                let sec = (ts.ns / 1000000000).to_u64()
-                let dup = false
-                let k: u64 = 0
-                while k < resets.len() {
-                    let diff = if sec > resets[k] { sec - resets[k] } else { resets[k] - sec }
-                    if diff < 3600 { dup = true; break }
-                    k = k + 1
+    resets.sort()
+
+    // Closed cycles: prefer exact plan_history spans; fall back to non-overlapping
+    // history.csv week_reset spans when plan_history has no Weekly rows.
+    let closed_spans = Vec.new<CycleSpan>()
+    if spans.len() > 0 {
+        let si: u64 = 0
+        while si < spans.len() {
+            if spans[si].end_sec <= now_sec && spans[si].end_sec > spans[si].start_sec {
+                closed_spans.push(spans[si])
+            }
+            si = si + 1
+        }
+    } else {
+        let prev_end: u64 = 0
+        let ri: u64 = 0
+        while ri < resets.len() {
+            let re = resets[ri]
+            if re <= now_sec {
+                let raw_s = if re > week_sec { re - week_sec } else { 0 }
+                let rs = if prev_end > raw_s { prev_end } else { raw_s }
+                if re > rs {
+                    closed_spans.push(CycleSpan { start_sec: rs, end_sec: re, as_of_sec: 0 })
+                    prev_end = re
                 }
-                if !dup { resets.push(sec) }
+            }
+            ri = ri + 1
+        }
+    }
+
+    let completed = Vec.new<MeterCycle>()
+    let ci: u64 = 0
+    while ci < closed_spans.len() {
+        let cs = closed_spans[ci]
+        completed.push(slice_meter_window(calls, cs.start_sec, cs.end_sec, true))
+        ci = ci + 1
+    }
+
+    // Current cycle end: latest live/saved week_reset, or an active plan span.
+    let cur_end: u64 = if resets.len() > 0 { resets[resets.len() - 1] } else { 0 }
+    let cur_start: u64 = 0
+    if spans.len() > 0 {
+        let last_p = spans[spans.len() - 1]
+        if last_p.end_sec > now_sec {
+            if cur_end == 0 || (cur_end >= last_p.end_sec && cur_end - last_p.end_sec < 3600)
+                || (last_p.end_sec > cur_end && last_p.end_sec - cur_end < 3600) {
+                cur_end = last_p.end_sec
+                cur_start = last_p.start_sec
             }
         }
-        pi = pi + 1
     }
-    resets.sort()
-    let week_sec: u64 = 604800
-    let completed = Vec.new<MeterCycle>()
-    if resets.len() == 0 {
+    if cur_end == 0 && closed_spans.len() == 0 {
         return MeterWeekPair {
             has_pair: false, matched_hours: 0,
             current: empty_meter_cycle(), prior_full: empty_meter_cycle(),
             prior_matched: empty_meter_cycle(), completed,
         }
     }
-    let grace_sec: u64 = 120
-    let cur_end = resets[resets.len() - 1]
-    let raw_start = if cur_end > week_sec { cur_end - week_sec } else { 0 }
-    let prior_end = if resets.len() >= 2 && resets[resets.len() - 2] <= raw_start + 3600 {
-        resets[resets.len() - 2]
-    } else { raw_start }
-    let cur_start = if raw_start > grace_sec && raw_start - grace_sec >= prior_end {
-        raw_start - grace_sec
-    } else { raw_start }
+    if cur_end == 0 {
+        let last_c = closed_spans[closed_spans.len() - 1]
+        cur_start = last_c.start_sec
+        cur_end = last_c.end_sec
+    }
+    let last_closed_end: u64 = if closed_spans.len() > 0 {
+        closed_spans[closed_spans.len() - 1].end_sec
+    } else { 0 }
+    if cur_start == 0 {
+        let raw_start = if cur_end > week_sec { cur_end - week_sec } else { 0 }
+        let graced = if raw_start > grace_sec && raw_start - grace_sec >= last_closed_end {
+            raw_start - grace_sec
+        } else { raw_start }
+        cur_start = if last_closed_end > graced && last_closed_end < cur_end { last_closed_end } else { graced }
+    }
     let cur_obs_end = if now_sec < cur_end {
-        if now_sec > raw_start { now_sec + 1 } else { raw_start }
+        if now_sec > cur_start { now_sec + 1 } else { cur_start }
     } else { cur_end }
     let current = slice_meter_window(calls, cur_start, cur_obs_end, now_sec >= cur_end)
-    let matched_sec = if cur_obs_end > raw_start { cur_obs_end - raw_start } else { 0 }
+    let matched_sec = if cur_obs_end > cur_start { cur_obs_end - cur_start } else { 0 }
 
-    let prior_start = if prior_end > week_sec + grace_sec { prior_end - week_sec - grace_sec }
-        else if prior_end > week_sec { prior_end - week_sec } else { 0 }
-    let prior_full = slice_meter_window(calls, prior_start, prior_end, true)
-    let prior_match_end = if prior_start + matched_sec + grace_sec < prior_end {
-        prior_start + matched_sec + grace_sec
-    } else { prior_end }
-    let prior_matched = slice_meter_window(calls, prior_start, prior_match_end, true)
-
-    let r_idx: u64 = 0
-    while r_idx < resets.len() {
-        let re = resets[r_idx]
-        if re <= now_sec {
-            let rs = if re > week_sec + grace_sec { re - week_sec - grace_sec }
-                else if re > week_sec { re - week_sec } else { 0 }
-            completed.push(slice_meter_window(calls, rs, re, true))
-        }
-        r_idx = r_idx + 1
+    let prior_full = empty_meter_cycle()
+    let prior_matched = empty_meter_cycle()
+    if closed_spans.len() > 0 {
+        let p = closed_spans[closed_spans.len() - 1]
+        prior_full = completed[completed.len() - 1].clone()
+        let pm_end = if p.start_sec + matched_sec < p.end_sec {
+            p.start_sec + matched_sec
+        } else { p.end_sec }
+        prior_matched = slice_meter_window(calls, p.start_sec, pm_end, true)
     }
 
     MeterWeekPair {
@@ -149,4 +266,18 @@ test "5h meter starts at the account anchor and expires safely" {
     let (b, stale) = burst_cutoff_epoch(104400, 108000)
     assert live && a == 86400
     assert !stale && b == 90000
+}
+
+test "plan weekly spans deduplicate same start by latest as_of and stay non-overlapping" {
+    let rows: Vec<PlanRow> = [
+        PlanRow { window: "Weekly", start_utc: "2026-12-20T14:23:53Z", end_utc: "2026-12-27T14:23:53Z", as_of_utc: "2026-12-23T00:00:00Z" },
+        PlanRow { window: "Weekly", start_utc: "2026-12-20T14:23:09Z", end_utc: "2026-12-25T22:47:58Z", as_of_utc: "2026-12-29T00:00:00Z" },
+        PlanRow { window: "Weekly", start_utc: "2026-12-26T05:08:16Z", end_utc: "2027-01-02T05:08:16Z", as_of_utc: "2026-12-27T00:00:00Z" },
+        PlanRow { window: "Weekly", start_utc: "2026-12-26T05:08:16Z", end_utc: "2026-12-27T01:19:55Z", as_of_utc: "2026-12-29T00:00:00Z" },
+        PlanRow { window: "Weekly", start_utc: "2026-12-28T04:22:36Z", end_utc: "2026-12-28T23:21:39Z", as_of_utc: "2026-12-29T00:00:00Z" },
+    ]
+    let spans = plan_weekly_spans(rows.view_of())
+    assert spans.len() == 3
+    assert spans[0].end_sec < spans[1].start_sec
+    assert spans[1].end_sec < spans[2].start_sec
 }

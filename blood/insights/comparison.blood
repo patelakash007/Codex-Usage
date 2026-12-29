@@ -149,22 +149,26 @@ fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [Cod
     stats
 }
 
-// Weekly limit only; requires the weekly fit plus at least four efficiency/response signals.
+// Weekly limit only; requires >=2x weekly headroom plus at least four
+// Codex-calibrated efficiency and responsiveness signals.
 fn weekly_fit(m: ModelStat, cap: PoolCapacity, demand: u64) -> str {
     if m.calls < 50 || m.tasks < 10 || m.unpriced > 0 || cap.intervals < 3
         || m.mean_cost_task_x10000 == 0 || cap.cap_wk_p50_x10000 == 0 || demand == 0
         || m.ttft_p50_ms == 0 || m.tok_per_sec_x10 == 0 || m.task_dur_p50_ms == 0 { return "Est." }
     let budget = cap.cap_wk_p50_x10000
-    if budget < m.mean_cost_task_x10000 * demand * 2 { return "✕ NO" }
+    let weekly_fit_tasks = budget / m.mean_cost_task_x10000
+    if weekly_fit_tasks < demand * 2 { return "✕ NO" }
     let score: u64 = 0
     if m.cache_hit_x10 >= 900 { score = score + 1 }
     if m.fresh_in <= 50000 * m.calls && m.fresh_in + m.cache_read <= 200000 * m.calls { score = score + 1 }
     let cost_call = rounded_mean(m.cost_x10000, m.calls)
     let calls_per_task_x10 = rounded_mean(m.single_task_calls * 10, m.tasks)
     if cost_call * demand * calls_per_task_x10 * 2 <= budget * 10 { score = score + 1 }
-    if m.thinking_share_x10 <= 500 { score = score + 1 }
-    if m.ttft_p50_ms <= 6500 && m.tok_per_sec_x10 >= 1000 { score = score + 1 }
-    if m.task_dur_p50_ms <= 60000 { score = score + 1 }
+    // Deep >=5x headroom offsets high reasoning share; tighter models need <=55% thinking.
+    if weekly_fit_tasks >= demand * 5 || m.thinking_share_x10 <= 550 { score = score + 1 }
+    // Codex-calibrated streaming responsiveness (typical Codex models run 40-55 tok/s).
+    if m.ttft_p50_ms <= 8500 && m.tok_per_sec_x10 >= 350 { score = score + 1 }
+    if m.task_dur_p50_ms <= 180000 { score = score + 1 }
     if score >= 4 { "✓ YES" } else { "✕ NO" }
 }
 

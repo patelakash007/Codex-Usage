@@ -76,6 +76,10 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
             let m = messages[mi]
             if m.variant_label == label && m.day_local >= prior_start && m.day_local <= end_day {
                 let st = prompt_stratum(m.input_tokens) + 4 * traffic_band(m.hour_local)
+                if m.gen_ms > 0 {
+                    if m.day_local < recent_start { p_wall.push(m.gen_ms) }
+                    else { r_wall.push(m.gen_ms) }
+                }
                 let tps = call_tps_x10(m.content_tokens, m.gen_ms)
                 if tps > 0 {
                     if m.day_local < recent_start {
@@ -100,13 +104,11 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
                         p_ttft.push(t.ttft_ms)
                         p_s_tt[st].push(t.ttft_ms)
                     }
-                    if t.wall_ms > 0 { p_wall.push(t.wall_ms) }
                 } else {
                     if t.ttft_ms > 0 {
                         r_ttft.push(t.ttft_ms)
                         r_s_tt[st].push(t.ttft_ms)
                     }
-                    if t.wall_ms > 0 { r_wall.push(t.wall_ms) }
                 }
             }
             ti = ti + 1

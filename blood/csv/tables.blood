@@ -67,20 +67,62 @@ pub struct CapRow {
 
 pub struct PlanRow {
     pub window: str
+    pub start_utc: str
     pub end_utc: str
+    pub as_of_utc: str
 }
 
 fn pct_x10000(raw: str) -> u64 {
     parse_scaled_u64(raw, 4) ?? 0
 }
 
-// 19 columns: day,rate,fresh_in,cache_read,out,thinking,visible,total,cost,
-// cost_uncached,cost_fresh,cost_cache,cost_thinking,cost_visible,calls,cache_saved,
-// cache_hit_pct,thinking_pct,unpriced
+fn read_csv_header_cols(data: [u8]) -> (Vec<str>, u64) {
+    let cols = std.Vec.new<str>()
+    let n = data.len()
+    let pos: u64 = 0
+    if n >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { pos = 3 }
+    let done = false
+    while pos < n && !done {
+        let f = csv_next_field(data, pos)
+        cols.push(csv_field_str(data, f.start, f.end).trim())
+        pos = f.next
+        if f.row_end { done = true }
+    }
+    (cols, pos)
+}
+
+fn header_index(cols: [str], name: str) -> u64 {
+    let i: u64 = 0
+    while i < cols.len() {
+        if cols[i] == name { return i }
+        i = i + 1
+    }
+    std.u64.MAX
+}
+
+// Reads daily_history.csv by header column name so reordered schemas stay safe.
 fn parse_daily_table(data: [u8]) -> Vec<DailyRow> {
     let rows = std.Vec.new<DailyRow>()
     let n = data.len()
-    let pos = csv_skip_blank_rows(data, csv_skip_header(data))
+    let (hdr, after_hdr) = read_csv_header_cols(data)
+    let c_day = header_index(hdr.view_of(), "day")
+    let c_rate = header_index(hdr.view_of(), "rate")
+    let c_fresh = header_index(hdr.view_of(), "fresh_in")
+    let c_cache = header_index(hdr.view_of(), "cache_read")
+    let c_out = header_index(hdr.view_of(), "out")
+    let c_think = header_index(hdr.view_of(), "thinking")
+    let c_vis = header_index(hdr.view_of(), "visible")
+    let c_total = header_index(hdr.view_of(), "total")
+    let c_cost = header_index(hdr.view_of(), "cost")
+    let c_unc = header_index(hdr.view_of(), "cost_uncached")
+    let c_cf = header_index(hdr.view_of(), "cost_fresh")
+    let c_cc = header_index(hdr.view_of(), "cost_cache")
+    let c_ct = header_index(hdr.view_of(), "cost_thinking")
+    let c_cv = header_index(hdr.view_of(), "cost_visible")
+    let c_calls = header_index(hdr.view_of(), "calls")
+    let c_saved = header_index(hdr.view_of(), "cache_saved")
+    let c_unp = header_index(hdr.view_of(), "unpriced")
+    let pos = csv_skip_blank_rows(data, after_hdr)
 
     while pos < n {
         let col: u64 = 0
@@ -106,23 +148,23 @@ fn parse_daily_table(data: [u8]) -> Vec<DailyRow> {
         while !row_done {
             let f = csv_next_field(data, pos)
             if f.end > f.start {
-                if col == 0 { r_day = csv_field_str(data, f.start, f.end) }
-                else if col == 1 { r_rate = csv_field_str(data, f.start, f.end) }
-                else if col == 2 { r_fresh = csv_parse_u64(data, f.start, f.end) }
-                else if col == 3 { r_cache = csv_parse_u64(data, f.start, f.end) }
-                else if col == 4 { r_out = csv_parse_u64(data, f.start, f.end) }
-                else if col == 5 { r_think = csv_parse_u64(data, f.start, f.end) }
-                else if col == 6 { r_vis = csv_parse_u64(data, f.start, f.end) }
-                else if col == 7 { r_total = csv_parse_u64(data, f.start, f.end) }
-                else if col == 8 { r_cost = csv_parse_usd_x10000(data, f.start, f.end) }
-                else if col == 9 { r_unc = csv_parse_usd_x10000(data, f.start, f.end) }
-                else if col == 10 { r_cf = csv_parse_usd_x10000(data, f.start, f.end) }
-                else if col == 11 { r_cc = csv_parse_usd_x10000(data, f.start, f.end) }
-                else if col == 12 { r_ct = csv_parse_usd_x10000(data, f.start, f.end) }
-                else if col == 13 { r_cv = csv_parse_usd_x10000(data, f.start, f.end) }
-                else if col == 14 { r_calls = csv_parse_u64(data, f.start, f.end) }
-                else if col == 15 { r_saved = csv_parse_usd_x10000(data, f.start, f.end) }
-                else if col == 18 { r_unpriced = csv_parse_u64(data, f.start, f.end) }
+                if col == c_day { r_day = csv_field_str(data, f.start, f.end) }
+                else if col == c_rate { r_rate = csv_field_str(data, f.start, f.end) }
+                else if col == c_fresh { r_fresh = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_cache { r_cache = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_out { r_out = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_think { r_think = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_vis { r_vis = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_total { r_total = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_cost { r_cost = csv_parse_usd_x10000(data, f.start, f.end) }
+                else if col == c_unc { r_unc = csv_parse_usd_x10000(data, f.start, f.end) }
+                else if col == c_cf { r_cf = csv_parse_usd_x10000(data, f.start, f.end) }
+                else if col == c_cc { r_cc = csv_parse_usd_x10000(data, f.start, f.end) }
+                else if col == c_ct { r_ct = csv_parse_usd_x10000(data, f.start, f.end) }
+                else if col == c_cv { r_cv = csv_parse_usd_x10000(data, f.start, f.end) }
+                else if col == c_calls { r_calls = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_saved { r_saved = csv_parse_usd_x10000(data, f.start, f.end) }
+                else if col == c_unp { r_unpriced = csv_parse_u64(data, f.start, f.end) }
             }
             pos = f.next
             if f.row_end { row_done = true } else { col = col + 1 }
@@ -152,11 +194,41 @@ fn parse_daily_table(data: [u8]) -> Vec<DailyRow> {
     rows
 }
 
-// 43 columns; reads the quota, lifetime, and local-5h fields.
+// Reads history.csv by header column name (works for legacy 41-col, public
+// 37-col recovery, and freshly initialized schemas).
 fn parse_history_table(data: [u8]) -> Vec<HistoryRow> {
     let rows = std.Vec.new<HistoryRow>()
     let n = data.len()
-    let pos = csv_skip_blank_rows(data, csv_skip_header(data))
+    let (hdr, after_hdr) = read_csv_header_cols(data)
+    let c_ts = header_index(hdr.view_of(), "timestamp")
+    let c_ver = header_index(hdr.view_of(), "version")
+    let c_scope = header_index(hdr.view_of(), "scope")
+    let c_rate = header_index(hdr.view_of(), "rate_id")
+    let c_live = header_index(hdr.view_of(), "live")
+    let c_meas = header_index(hdr.view_of(), "measured")
+    let c_qual = header_index(hdr.view_of(), "quality")
+    let c_plan = header_index(hdr.view_of(), "plan")
+    let c_short = header_index(hdr.view_of(), "short")
+    let c_srst = header_index(hdr.view_of(), "short_reset")
+    let c_smin = header_index(hdr.view_of(), "short_min")
+    let c_week = header_index(hdr.view_of(), "week")
+    let c_wrst = header_index(hdr.view_of(), "week_reset")
+    let c_wmin = header_index(hdr.view_of(), "week_min")
+    let c_rc = header_index(hdr.view_of(), "reset_credits")
+    let c_fresh = header_index(hdr.view_of(), "fresh_in")
+    let c_cache = header_index(hdr.view_of(), "cache_read")
+    let c_out = header_index(hdr.view_of(), "out")
+    let c_think = header_index(hdr.view_of(), "thinking")
+    let c_vis = header_index(hdr.view_of(), "visible")
+    let c_total = header_index(hdr.view_of(), "total")
+    let c_usd = header_index(hdr.view_of(), "cost")
+    let c_unc = header_index(hdr.view_of(), "cost_uncached")
+    let c_calls = header_index(hdr.view_of(), "calls")
+    let c_unp = header_index(hdr.view_of(), "unpriced")
+    let c_5hc = header_index(hdr.view_of(), "local_5h_calls")
+    let c_5ht = header_index(hdr.view_of(), "local_5h_tokens")
+    let c_5hcost = header_index(hdr.view_of(), "local_5h_cost")
+    let pos = csv_skip_blank_rows(data, after_hdr)
 
     while pos < n {
         let col: u64 = 0
@@ -196,37 +268,37 @@ fn parse_history_table(data: [u8]) -> Vec<HistoryRow> {
         while !row_done {
             let f = csv_next_field(data, pos)
             if f.end > f.start {
-                if col == 0 { r_ts = csv_field_str(data, f.start, f.end) }
-                else if col == 2 { r_ver = csv_field_str(data, f.start, f.end) }
-                else if col == 3 { r_scope = csv_field_str(data, f.start, f.end) }
-                else if col == 5 { r_rate = csv_field_str(data, f.start, f.end) }
-                else if col == 6 { r_live = csv_field_str(data, f.start, f.end) == "True" }
-                else if col == 7 { r_measured = csv_field_str(data, f.start, f.end) }
-                else if col == 8 { r_quality = csv_field_str(data, f.start, f.end) }
-                else if col == 12 { r_plan = csv_field_str(data, f.start, f.end) }
-                else if col == 13 { r_short = pct_x10000(csv_field_str(data, f.start, f.end)) }
-                else if col == 14 { r_short_rst = csv_parse_u64(data, f.start, f.end) }
-                else if col == 15 { r_short_min = csv_parse_u64(data, f.start, f.end) }
-                else if col == 16 { r_week = pct_x10000(csv_field_str(data, f.start, f.end)) }
-                else if col == 17 { r_week_rst = csv_parse_u64(data, f.start, f.end) }
-                else if col == 18 { r_week_min = csv_parse_u64(data, f.start, f.end) }
-                else if col == 19 {
+                if col == c_ts { r_ts = csv_field_str(data, f.start, f.end) }
+                else if col == c_ver { r_ver = csv_field_str(data, f.start, f.end) }
+                else if col == c_scope { r_scope = csv_field_str(data, f.start, f.end) }
+                else if col == c_rate { r_rate = csv_field_str(data, f.start, f.end) }
+                else if col == c_live { r_live = csv_field_str(data, f.start, f.end) == "True" }
+                else if col == c_meas { r_measured = csv_field_str(data, f.start, f.end) }
+                else if col == c_qual { r_quality = csv_field_str(data, f.start, f.end) }
+                else if col == c_plan { r_plan = csv_field_str(data, f.start, f.end) }
+                else if col == c_short { r_short = pct_x10000(csv_field_str(data, f.start, f.end)) }
+                else if col == c_srst { r_short_rst = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_smin { r_short_min = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_week { r_week = pct_x10000(csv_field_str(data, f.start, f.end)) }
+                else if col == c_wrst { r_week_rst = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_wmin { r_week_min = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_rc {
                     r_rc = csv_parse_u64(data, f.start, f.end)
                     r_has_rc = true
                 }
-                else if col == 20 { r_fresh = csv_parse_u64(data, f.start, f.end) }
-                else if col == 21 { r_cache = csv_parse_u64(data, f.start, f.end) }
-                else if col == 22 { r_out = csv_parse_u64(data, f.start, f.end) }
-                else if col == 23 { r_think = csv_parse_u64(data, f.start, f.end) }
-                else if col == 24 { r_vis = csv_parse_u64(data, f.start, f.end) }
-                else if col == 25 { r_total = csv_parse_u64(data, f.start, f.end) }
-                else if col == 26 { r_usd = csv_parse_usd_x10000(data, f.start, f.end) }
-                else if col == 27 { r_unc = csv_parse_usd_x10000(data, f.start, f.end) }
-                else if col == 32 { r_calls = csv_parse_u64(data, f.start, f.end) }
-                else if col == 36 { r_unp = csv_parse_u64(data, f.start, f.end) }
-                else if col == 38 { r_5h_calls = csv_parse_u64(data, f.start, f.end) }
-                else if col == 39 { r_5h_tok = csv_parse_u64(data, f.start, f.end); r_has_5h_tok = true }
-                else if col == 40 { r_5h_cost = csv_parse_usd_x10000(data, f.start, f.end); r_has_5h_cost = true }
+                else if col == c_fresh { r_fresh = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_cache { r_cache = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_out { r_out = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_think { r_think = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_vis { r_vis = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_total { r_total = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_usd { r_usd = csv_parse_usd_x10000(data, f.start, f.end) }
+                else if col == c_unc { r_unc = csv_parse_usd_x10000(data, f.start, f.end) }
+                else if col == c_calls { r_calls = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_unp { r_unp = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_5hc { r_5h_calls = csv_parse_u64(data, f.start, f.end) }
+                else if col == c_5ht { r_5h_tok = csv_parse_u64(data, f.start, f.end); r_has_5h_tok = true }
+                else if col == c_5hcost { r_5h_cost = csv_parse_usd_x10000(data, f.start, f.end); r_has_5h_cost = true }
             }
             pos = f.next
             if f.row_end { row_done = true } else { col = col + 1 }
@@ -274,7 +346,14 @@ fn parse_history_table(data: [u8]) -> Vec<HistoryRow> {
 fn parse_cap_table(data: [u8]) -> Vec<CapRow> {
     let rows = std.Vec.new<CapRow>()
     let n = data.len()
-    let pos = csv_skip_blank_rows(data, csv_skip_header(data))
+    let (hdr, after_hdr) = read_csv_header_cols(data)
+    let c_win = header_index(hdr.view_of(), "window")
+    let c_start = header_index(hdr.view_of(), "start")
+    let c_end = header_index(hdr.view_of(), "end")
+    let c_pts = header_index(hdr.view_of(), "points")
+    let c_upp = header_index(hdr.view_of(), "usd_per_point")
+    let c_rate = header_index(hdr.view_of(), "rate_id")
+    let pos = csv_skip_blank_rows(data, after_hdr)
 
     while pos < n {
         let col: u64 = 0
@@ -289,12 +368,12 @@ fn parse_cap_table(data: [u8]) -> Vec<CapRow> {
         while !row_done {
             let f = csv_next_field(data, pos)
             if f.end > f.start {
-                if col == 0 { r_window = csv_field_str(data, f.start, f.end) }
-                else if col == 1 { r_start = csv_field_str(data, f.start, f.end) }
-                else if col == 2 { r_end = csv_field_str(data, f.start, f.end) }
-                else if col == 3 { r_points = pct_x10000(csv_field_str(data, f.start, f.end)) }
-                else if col == 4 { r_cap = parse_scaled_u64(csv_field_str(data, f.start, f.end), 6) ?? 0 }
-                else if col == 5 { r_rate = csv_field_str(data, f.start, f.end) }
+                if col == c_win { r_window = csv_field_str(data, f.start, f.end) }
+                else if col == c_start { r_start = csv_field_str(data, f.start, f.end) }
+                else if col == c_end { r_end = csv_field_str(data, f.start, f.end) }
+                else if col == c_pts { r_points = pct_x10000(csv_field_str(data, f.start, f.end)) }
+                else if col == c_upp { r_cap = parse_scaled_u64(csv_field_str(data, f.start, f.end), 6) ?? 0 }
+                else if col == c_rate { r_rate = csv_field_str(data, f.start, f.end) }
             }
             pos = f.next
             if f.row_end { row_done = true } else { col = col + 1 }
@@ -313,35 +392,44 @@ fn parse_cap_table(data: [u8]) -> Vec<CapRow> {
     rows
 }
 
-// 11 columns: window,plan,start,end,as_of,start_utc,end_utc,as_of_utc,status,used_pct,accounting_complete
+// Reads plan_history.csv by header name (keeps start_utc, end_utc, as_of_utc).
 fn parse_plan_table(data: [u8]) -> Vec<PlanRow> {
     let rows = std.Vec.new<PlanRow>()
     let n = data.len()
-    let pos = csv_skip_blank_rows(data, csv_skip_header(data))
+    let (hdr, after_hdr) = read_csv_header_cols(data)
+    let c_win = header_index(hdr.view_of(), "window")
+    let c_start = header_index(hdr.view_of(), "start_utc")
+    let c_end = header_index(hdr.view_of(), "end_utc")
+    let c_asof = header_index(hdr.view_of(), "as_of_utc")
+    let pos = csv_skip_blank_rows(data, after_hdr)
 
     while pos < n {
         let col: u64 = 0
         let r_window = ""
+        let r_start = ""
         let r_end = ""
+        let r_asof = ""
         let row_done = false
 
         while !row_done {
             let f = csv_next_field(data, pos)
             if f.end > f.start {
-                if col == 0 { r_window = csv_field_str(data, f.start, f.end) }
-                else if col == 6 { r_end = csv_field_str(data, f.start, f.end) }
+                if col == c_win { r_window = csv_field_str(data, f.start, f.end) }
+                else if col == c_start { r_start = csv_field_str(data, f.start, f.end) }
+                else if col == c_end { r_end = csv_field_str(data, f.start, f.end) }
+                else if col == c_asof { r_asof = csv_field_str(data, f.start, f.end) }
             }
             pos = f.next
             if f.row_end { row_done = true } else { col = col + 1 }
         }
 
-        rows.push(PlanRow { window: r_window, end_utc: r_end })
+        rows.push(PlanRow { window: r_window, start_utc: r_start, end_utc: r_end, as_of_utc: r_asof })
         pos = csv_skip_blank_rows(data, pos)
     }
     rows
 }
 
-test "table parsers read Codex history, daily, cap, and plan schemas" {
+test "table parsers read Codex history, daily, cap, and plan schemas by header name" {
     let d = std.bytes.of_str("day,rate,fresh_in,cache_read,out,thinking,visible,total,cost,cost_uncached,cost_fresh,cost_cache,cost_thinking,cost_visible,calls,cache_saved,cache_hit_pct,thinking_pct,unpriced\n2026-12-27,r1,10,20,30,5,25,60,1.25,2.50,0.10,0.20,0.05,0.90,42,1.25,66.66666667,16.66666667,1\n")
     let drows = parse_daily_table(d.view_of())
     assert drows.len() == 1
@@ -351,8 +439,9 @@ test "table parsers read Codex history, daily, cap, and plan schemas" {
     assert drows[0].cache_saved_x10000 == 12500
     assert drows[0].unpriced == 1
 
-    let h = std.bytes.of_str("timestamp,trigger,version,scope,plan_as_of,rate_id,live,measured,quality,sessions,models,catalog,plan,short,short_reset,short_min,week,week_reset,week_min,reset_credits,fresh_in,cache_read,out,thinking,visible,total,cost,cost_uncached,cost_fresh,cost_cache,cost_thinking,cost_visible,calls,cache_saved,cache_hit_pct,thinking_pct,unpriced,alerts,local_5h_calls,local_5h_tokens,local_5h_cost\n2026-12-27 10:00:00,manual,0.179.0,acct,2026-12-27 05:30,rid1,True,2026-12-27 10:00:00,complete,5,,,plus,82.0,1798381433,10080,18.5,1798381433,10080,2,1000,9000,500,80,420,10500,1.5,3.0,0.1,0.2,0.08,1.12,10,1.5,90.0,16.0,0,,3,250,0.25\n")
-    let hrows = parse_history_table(h.view_of())
+    // Public allowlist column order (37 cols) parses identically to legacy 41-col order.
+    let h_pub = std.bytes.of_str("timestamp,trigger,version,plan_as_of,rate_id,live,measured,quality,sessions,plan,short,short_reset,short_min,week,week_reset,week_min,reset_credits,local_5h_calls,local_5h_tokens,local_5h_cost,fresh_in,cache_read,out,thinking,visible,total,cost,cost_uncached,cost_fresh,cost_cache,cost_thinking,cost_visible,calls,cache_saved,cache_hit_pct,thinking_pct,unpriced\n2026-12-27 10:00:00,manual,0.179.0,2026-12-27 05:30,rid1,True,2026-12-27 10:00:00,complete,5,plus,82.0,1798381433,300,18.5,1798381433,10080,2,3,250,0.25,1000,9000,500,80,420,10500,1.5,3.0,0.1,0.2,0.08,1.12,10,1.5,90.0,16.0,0\n")
+    let hrows = parse_history_table(h_pub.view_of())
     assert hrows.len() == 1
     assert hrows[0].live
     assert hrows[0].quality == "complete"
@@ -361,7 +450,7 @@ test "table parsers read Codex history, daily, cap, and plan schemas" {
     assert hrows[0].lifetime_total_tokens == 10500
     assert hrows[0].lifetime_api_usd_x10000 == 15000
     assert hrows[0].has_reset_credits && hrows[0].reset_credits == 2
-    assert hrows[0].local_5h_tokens == 250
+    assert hrows[0].local_5h_calls == 3 && hrows[0].local_5h_tokens == 250 && hrows[0].local_5h_cost_x10000 == 2500
 
     let c = std.bytes.of_str("window,start,end,points,usd_per_point,rate_id\nweek,2026-12-23 19:24:11,2026-12-25 00:18:12,14.0,0.056430,rid1\n")
     let crows = parse_cap_table(c.view_of())
@@ -374,5 +463,7 @@ test "table parsers read Codex history, daily, cap, and plan schemas" {
     let prows = parse_plan_table(p.view_of())
     assert prows.len() == 1
     assert prows[0].window == "Weekly"
+    assert prows[0].start_utc == "2026-12-23T20:33:59+00:00"
     assert prows[0].end_utc == "2026-12-30T20:33:59+00:00"
+    assert prows[0].as_of_utc == "2026-12-27T00:00:00+00:00"
 }

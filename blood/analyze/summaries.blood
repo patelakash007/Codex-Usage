@@ -109,7 +109,7 @@ fn add_window_fields(mut fields: Map<str, str>, name: str, reading: Option<Windo
     }
 }
 
-fn check_fields(s: UsageSummary, local_5h: UsageSummary, meter: Meter, stamp: str, version: str, rate: str, quality: bool) -> Map<str, str> {
+fn check_fields(s: UsageSummary, local_5h: UsageSummary, meter: Meter, stamp: str, version: str, rate: str, sessions: u64, quality: bool) -> Map<str, str> {
     let fields = usage_fields(s)
     fields.insert("local_5h_calls", "${local_5h.calls}")
     fields.insert("local_5h_tokens", "${local_5h.total}")
@@ -122,6 +122,7 @@ fn check_fields(s: UsageSummary, local_5h: UsageSummary, meter: Meter, stamp: st
     fields.insert("live", if meter.live { "True" } else { "False" })
     fields.insert("measured", meter.measured.clone())
     fields.insert("quality", if quality { "complete" } else { "partial" })
+    fields.insert("sessions", "${sessions}")
     fields.insert("plan", meter.plan.clone())
     add_window_fields(mut fields, "short", meter.short)
     add_window_fields(mut fields, "week", meter.week)

@@ -173,7 +173,7 @@ pub struct SessionStats {
     pub effort_medium_x10: u64
     pub effort_low_x10: u64
     pub effort_xhigh_x10: u64
-    pub effort_other_x10: u64
+    pub effort_max_x10: u64
 }
 
 pub struct CodexInsightsBundle {

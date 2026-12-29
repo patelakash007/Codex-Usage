@@ -221,8 +221,11 @@ fn build_cap_history(history_rows: [HistoryRow], scan: CodexScanData, existing: 
     let ei: u64 = 0
     while ei < existing.len() {
         let p = cap_point_from_row(existing[ei])
-        let key = "${p.window}|${p.start}|${p.end}|${p.rate_id}"
-        if seen.insert(key) { merged.push(p) }
+        let floor_x10000: u64 = if p.window == "short" { 100000 } else { 400000 }
+        if p.cap_x10000 >= floor_x10000 {
+            let key = "${p.window}|${p.start}|${p.end}|${p.rate_id}"
+            if seen.insert(key) { merged.push(p) }
+        }
         ei = ei + 1
     }
     let pi: u64 = 0

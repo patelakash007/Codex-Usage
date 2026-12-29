@@ -65,12 +65,14 @@ fn build_anomaly_days(drows: [DailyRow]) -> Vec<DayHeatCell> {
         if drows[i].cost_x10000 > 0 { costs.push(drows[i].cost_x10000) }
         i = i + 1
     }
-    let p95 = percentile_u64(costs, 95)
+    if costs.len() < 7 { return Vec.new<DayHeatCell>() }
+    let p50 = median_u64(costs)
+    let p90 = percentile_u64(costs, 90)
     let raw = Vec.new<DayHeatCell>()
     i = 0
     while i < drows.len() {
         let r = drows[i]
-        if r.cost_x10000 > p95 && r.cost_x10000 > 0 {
+        if r.cost_x10000 > p90 && r.cost_x10000 >= p50 * 2 && r.cost_x10000 > 0 {
             raw.push(DayHeatCell { day: r.day.clone(), tokens: r.total_tokens, cost_x10000: r.cost_x10000, calls: r.calls, level: 0 })
         }
         i = i + 1
@@ -101,4 +103,22 @@ fn empty_task_insights() -> TaskInsights {
         tasks: 0, tasks_per_active_day_x10: 0,
         cost_max_x10000: 0, cost_max_day: "", failed_tasks: 0,
     }
+}
+
+test "anomaly days detect spikes even with fewer than 20 active days" {
+    let rows = Vec.new<DailyRow>()
+    let costs: Vec<u64> = [50000, 60000, 70000, 80000, 80000, 85000, 90000, 95000, 100000, 110000, 120000, 305000]
+    let i: u64 = 0
+    while i < costs.len() {
+        let dd = if i + 1 < 10 { "0${i + 1}" } else { "${i + 1}" }
+        rows.push(DailyRow {
+            day: "2026-12-${dd}", rate: "r1", calls: 10, fresh_in: 100, cache_read: 900,
+            out: 10, thinking: 2, visible: 8, total_tokens: 1010, cost_x10000: costs[i],
+            cost_uncached_x10000: costs[i], cost_fresh_x10000: 0, cost_cache_x10000: 0,
+            cost_thinking_x10000: 0, cost_visible_x10000: 0, cache_saved_x10000: 0, unpriced: 0,
+        })
+        i = i + 1
+    }
+    let spikes = build_anomaly_days(rows.view_of())
+    assert spikes.len() == 1 && spikes[0].day == "2026-12-12"
 }

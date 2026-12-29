@@ -24,7 +24,7 @@ fn shift_card(r: BehaviorChangeRow, m: ModelStat) -> str {
     body.push(pair("Output / call", shown(fmt_compact_u64(r.raw_out_prior), p), shown(fmt_compact_u64(r.raw_out_recent), q), r.raw_out_prior, r.raw_out_recent))
     body.push(pair("Input / call", shown(fmt_compact_u64(r.prompt_prior), p), shown(fmt_compact_u64(r.prompt_recent), q), r.prompt_prior, r.prompt_recent))
     body.push(pair("Cache hit", shown(fmt_pct_x10(r.cache_prior_x10), p), shown(fmt_pct_x10(r.cache_recent_x10), q), r.cache_prior_x10, r.cache_recent_x10))
-    body.push(pair("Time / call", fmt_ms_long(r.wall_prior_ms), fmt_ms_long(r.wall_recent_ms), r.wall_prior_ms, r.wall_recent_ms))
+    body.push(pair("Time / reply", fmt_ms_long(r.wall_prior_ms), fmt_ms_long(r.wall_recent_ms), r.wall_prior_ms, r.wall_recent_ms))
     let tag = if a.tasks < 5 || b.tasks < 5 { " · Est." } else { "" }
     body.push(pair("Time / task${tag}", fmt_ms_long(a.duration_ms), fmt_ms_long(b.duration_ms), a.duration_ms, b.duration_ms))
     body.push(pair("API value", shown(fmt_money_ui(r.prior_cost), p && m.unpriced == 0), shown(fmt_money_ui(r.recent_cost), q && m.unpriced == 0), r.prior_cost, r.recent_cost))
