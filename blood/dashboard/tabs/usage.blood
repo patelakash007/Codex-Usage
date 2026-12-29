@@ -1,0 +1,122 @@
+namespace codex_usage
+
+fn metered(label: str, spent: u64, cap: u64, color: str, valid: bool) -> str {
+    let pct = pct_x10_ratio(spent, cap)
+    let share = shown(fmt_pct_x10(pct), cap > 0 && valid)
+    let amount = shown(fmt_money_ui(spent), valid)
+    let limit = shown(fmt_money_ui(cap), cap > 0)
+    let fill = if valid { track(pct, color) } else { track(0, color) }
+    "<div class='space'><div class='row'><h3>${label}</h3><b class='big'>${share}</b></div>${fill}<div class='barlabel' style='margin-top:5px'><span>${amount} used</span><span>${limit} cap</span></div></div>"
+}
+
+fn active_cycle(pairing: MeterWeekPair) -> bool {
+    pairing.current.start_label != "" && !pairing.current.complete
+}
+
+fn cycle_tile(w: MeterWeekPair, cap: PoolCapacity, label: str, shade: str, valid: bool) -> str {
+    let ok = valid && active_cycle(w)
+    let cost = w.current.cost_x10000
+    let body = metered(label, cost, cap.cap_wk_p50_x10000, shade, ok)
+    if ok {
+        let prev = shown(fmt_money_ui(w.prior_matched.cost_x10000), w.completed.len() > 0)
+        body.push("<div class='row space'><span class='chip'>${fmt_hours_human(w.matched_hours)} in</span><small>Prior · same time <b>${prev}</b></small></div>")
+    }
+    body
+}
+
+fn allowance(label: str, tokens: u64, budget: u64, life: PeriodSlice, valid: bool, shade: str) -> str {
+    let estimate = mul_div_u64(budget, life.total_tokens, life.cost_x10000)
+    let used = shown(fmt_compact_u64(tokens), valid)
+    let available = shown(fmt_compact_u64(estimate), estimate > 0)
+    bar(label, "${used} / ${available}", if valid { pct_x10_ratio(tokens, estimate) } else { 0 }, shade)
+}
+
+fn short_stamp(s: str) -> str {
+    let parts = s.split(" ")
+    if parts.len() >= 2 { "${parts[0]} ${parts[1]}" } else { s.clone() }
+}
+
+fn history_strip(w: MeterWeekPair, name: str, cap: u64, shade: str) -> str {
+    let n = w.completed.len()
+    if n == 0 { return "" }
+    let cap_lbl = shown(fmt_money_ui(cap), cap > 0)
+    let html = "<div class='row space'><h3>${name}</h3><small>${cap_lbl} cap</small></div>"
+    let start = if n > 4 { n - 4 } else { 0 }
+    let i = n
+    while i > start {
+        i = i - 1
+        let c = w.completed[i]
+        let pct = pct_x10_ratio(c.cost_x10000, cap)
+        let pct_s = shown(fmt_pct_x10(pct), cap > 0)
+        let span = "${short_stamp(c.start_label)} – ${short_stamp(c.end_label)}"
+        html.push(bar(span, "${fmt_money_ui(c.cost_x10000)} · ${pct_s}", pct, shade))
+    }
+    html
+}
+
+fn usage(ins: CodexInsightsBundle, history: HistorySummary) -> str {
+    let g = ins.cap
+    let w = ins.meter_weeks
+    let valid = ins.has_scan
+    let html = heading("Usage", "API value · Est.")
+
+    let weekly = cycle_tile(w, g, "Codex", "violet", valid)
+    html.push(card(Card { title: "Weekly limit", icon: "Usage", badge: "Wk · meter" }, weekly))
+
+    let label = if g.anchored { "Codex" } else { "Codex · rolling" }
+    let burst = metered(label, g.live_5h_x10000, g.cap_5h_p50_x10000, "violet", valid)
+    burst.push("<div class='two space'>${stat(fmt_money_ui(history.usd_5h_p50_x10000), "Typical · last 5h")}${stat(fmt_money_ui(history.usd_5h_peak_x10000), "Peak · last 5h")}</div>")
+    html.push(card(Card { title: "Speed breaker", icon: "bolt", badge: "5h" }, burst))
+
+    let month = metered("Codex", g.month_mtd_x10000, g.month_cap_x10000, "violet", true)
+    let pace = rounded_mean(ins.month_mtd.cost_x10000 * days_in_month(ins.coverage_day), ins.month_mtd.days)
+    month.push("<div class='row space'><span class='chip'>Mo · pace</span><b>${fmt_money_ui(pace)} Est.</b></div>")
+    html.push(card(Card { title: "Month to date", icon: "time", badge: "Mo · Est." }, month))
+
+    let life = ins.lifetime
+    let tokens = allowance("All", life.total_tokens, rounded_mean(g.cap_wk_p50_x10000 * period_days(ins), 7), life, true, "violet")
+    tokens.push(allowance("Mo", ins.month_mtd.total_tokens, g.month_cap_x10000, life, true, "teal"))
+    let wk_on = active_cycle(w)
+    tokens.push(allowance("Wk", w.current.total_tokens, g.cap_wk_p50_x10000, life, valid && wk_on, "pink"))
+    tokens.push(allowance("5h", ins.live_5h_tokens, g.cap_5h_p50_x10000, life, valid, "peach"))
+    html.push(card(Card { title: "Token budget", icon: "pie", badge: "Used / Est." }, tokens))
+
+    if valid {
+        let cycles = history_strip(w, "Codex", g.cap_wk_p50_x10000, "violet")
+        if cycles != "" { html.push(card(Card { title: "Closed cycles", icon: "Pattern", badge: "Wk · vs cap" }, cycles)) }
+    }
+
+    let has_10 = false
+    let shifted = false
+    let li: u64 = 0
+    while li < ins.discoveries.limits.len() {
+        let c = ins.discoveries.limits[li]
+        if c.checks == 10 && c.prior > 0 {
+            has_10 = true
+            let diff = if c.recent > c.prior { c.recent - c.prior } else { c.prior - c.recent }
+            if pct_x10_ratio(diff, c.prior) >= 100 { shifted = true }
+        }
+        li = li + 1
+    }
+    let cw_tag = if !has_10 { "Est." } else if shifted { "⚡ Shifted" } else { "✓ Steady" }
+    let cw_tone = if !has_10 { "purple" } else if shifted { "orange" } else { "green" }
+    let watch = "<div class='row'><span class='badge ${cw_tone}'>${cw_tag}</span><small>Earlier 5 → Latest 5</small></div><div class='two space'>"
+    let i: u64 = 0
+    while i < ins.discoveries.limits.len() {
+        let c = ins.discoveries.limits[i]
+        let wl = if c.window == "week" { "Wk" } else { "5h" }
+        if c.checks == 10 {
+            watch.push(pair("Codex · ${wl}", fmt_money_ui(c.prior), fmt_money_ui(c.recent), c.prior, c.recent))
+        } else {
+            watch.push("<div style='grid-column:1/-1'>${stat("Est.", "Codex · ${wl} · ${c.checks}/10 checks")}</div>")
+        }
+        i = i + 1
+    }
+    watch.push(stat(fmt_count_ui(g.exhaustions), "Wk · limit hits"))
+    watch.push(stat(fmt_count_ui(ins.reset_credits), "Reset credits"))
+    watch.push(stat(fmt_count_ui(ins.discoveries.refills.refills), "Refills · Est."))
+    watch.push(stat(fmt_count_ui(g.intervals), "Cap checks"))
+    watch.push("</div>")
+    html.push(card(Card { title: "Cap watch", icon: "Behaviour", badge: "Wk · 5h" }, watch))
+    html
+}

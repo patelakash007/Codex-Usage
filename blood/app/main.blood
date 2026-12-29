@@ -1,0 +1,208 @@
+namespace codex_usage
+
+// Single entry point for `codex-publish`.
+// Usage: codex_usage <repo_root> <stage_dir>
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let root = if args.len() >= 1 { args[0] } else { "." }
+    let stage = if args.len() >= 2 { args[1] } else { root }
+
+    let lock = std.sys.Fs.lock_path("${root}/.refresh.lock")?
+    defer { lock.release() }
+
+    let log_root = default_logs()
+    if log_root == "" {
+        fail_with("Codex session directory is unavailable.")
+        return
+    }
+
+    // Pre-validate the private-notes marker before writing any local CSV.
+    let existing_findings = read_text("${root}/FINDINGS.md") ?? ""
+    if existing_findings.len() > 0 && !existing_findings.contains("<!-- end automatic summary -->") {
+        fail_with("FINDINGS.md is missing '<!-- end automatic summary -->'; refusing to overwrite to protect private notes.")
+        return
+    }
+
+    let rates_opt: Option<Vec<u8>> = try std.sys.Fs.read("${root}/rates.json")
+    let .Some(rates_bytes) = rates_opt else {
+        fail_with("Missing rates.json at ${root}/rates.json.")
+        return
+    }
+    let book = parse_rate_book(rates_bytes.view_of())
+    let rate = digest_prefix(rates_bytes.view_of(), 6)
+
+    let history = read_history("${root}/history.csv")
+    let days_data = read_history("${root}/daily_history.csv")
+    let caps_data = read_history("${root}/cap_history.csv")
+    let plan_initial = read_history("${root}/plan_history.csv")
+    if !history.valid || !days_data.valid || !caps_data.valid || !plan_initial.valid {
+        fail_with("A saved CSV could not be read safely. Existing files are preserved.")
+        return
+    }
+
+    let hrows = parse_history_table(std.bytes.of_str(history_text(history)).view_of())
+    let drows = parse_daily_table(std.bytes.of_str(history_text(days_data)).view_of())
+    let crows = parse_cap_table(std.bytes.of_str(history_text(caps_data)).view_of())
+    let plan_rows = parse_plan_table(std.bytes.of_str(history_text(plan_initial)).view_of())
+
+    // Read-only rollout scan, link, index cross-check, and exact pricing.
+    let scan = new_codex_scan()
+    scan_home(log_root, mut scan)
+    link_requests(mut scan)
+    compare_index(log_root, mut scan)
+    if scan.calls.len() == 0 {
+        fail_with("No readable local Codex usage found. Existing reports are preserved.")
+        return
+    }
+    price_scan(mut scan, book)
+    let quality = scan_quality_ok(scan)
+    scan.ok = quality
+
+    // Live quota with graceful fallback to saved CSV/rollout meters.
+    let live = live_meter()
+    let hist_meter = history_meter(hrows.view_of())
+    let meter = if live.short.is_some() || live.week.is_some() {
+        live.clone()
+    } else if hist_meter.short.is_some() || hist_meter.week.is_some() {
+        hist_meter
+    } else {
+        scan.saved_meter.clone()
+    }
+    let plan_name = if meter.plan != "" { meter.plan.clone() } else { "unknown" }
+    let version = cli_version()
+    let stamp = current_timestamp_local()
+    let now_wall = std.sys.Clock.wall()
+    let now_sec = now_seconds()
+    let today_str = if stamp.len() >= 10 { stamp[0..10].clone() } else { local_stamp(now_wall, "%Y-%m-%d") }
+
+    let summary = summarize_samples(scan.calls.view_of())
+    let local_5h = window_summary(scan.calls.view_of(), now_sec, 18000)
+    let hsummary = summarize_history_rows(hrows)
+    let bridge = compute_weekly_bridge(drows.view_of())
+
+    // Append the reading and persist history.csv.
+    let fields = check_fields(summary, local_5h, meter, stamp, version, rate, quality)
+    append_reading(mut history, fields)
+    let history_out_text = history_text(history)
+    atomic_text("${root}/history.csv", history_out_text)?
+
+    // Merge existing and newly measured cap intervals.
+    let cap_result = build_cap_history(hrows.view_of(), scan, crows, rate, quality)
+    if cap_result.count > 0 {
+        atomic_text("${root}/cap_history.csv", cap_result.text)?
+    }
+    let final_caps = if cap_result.count > 0 {
+        parse_cap_table(std.bytes.of_str(cap_result.text).view_of())
+    } else {
+        crows
+    }
+
+    // Plan history and account scope.
+    let plan_data = account_history(root, meter)
+    save_account_history(root, plan_data, now_wall)?
+    let plan_rows_final = if plan_data.periods.header.len() > 0 {
+        parse_plan_table(std.bytes.of_str(history_text(plan_data.periods)).view_of())
+    } else {
+        plan_rows
+    }
+
+    // Merge daily history and archive changed snapshots.
+    let old_daily_text = read_text("${root}/daily_history.csv")
+    let merged_daily = merge_scan_into_daily_csv(drows, scan.calls.view_of(), rate, today_str)
+    let daily_final_text = if quality { merged_daily.clone() } else { history_text(days_data) }
+    if quality {
+        if old_daily_text is .Some(old) {
+            if old != merged_daily {
+                std.sys.Fs.make_dir_all("${root}/archive/days")?
+                atomic_text("${root}/archive/days/${now_wall.ns}.csv", old)?
+            }
+        }
+        atomic_text("${root}/daily_history.csv", merged_daily)?
+    }
+    let final_drows = parse_daily_table(std.bytes.of_str(daily_final_text).view_of())
+
+    // Insights and dashboard.
+    let bundle = build_codex_insights(scan, plan_rows_final.view_of(), hrows.view_of(), final_drows.view_of(), final_caps.view_of(), now_sec, today_str, plan_name)
+    let today_cache_note = fmt_cache_vs_avg_short(bundle.discoveries.today_cache)
+    let findings_res = regenerate_findings_md(FindingsInput {
+        existing: existing_findings,
+        timestamp: stamp.clone(),
+        version: version.clone(),
+        live_ok: meter.live,
+        meter: meter.clone(),
+        rows: hrows.len(),
+        latest_calls: summary.calls,
+        latest_life_tokens: summary.total,
+        latest_life_usd_x10000: summary.cost_x10000,
+        latest_unpriced: summary.unpriced,
+        overall_cache_hit_x10: cache_hit_pct_x10(summary.fresh, summary.cached),
+        today_cache_note: today_cache_note.clone(),
+        prior_cost_x10000: bridge.prior_cost_x10000,
+        recent_cost_x10000: bridge.recent_cost_x10000,
+        delta_cost_neg: bridge.delta_cost_neg,
+        delta_cost_abs_x10000: bridge.delta_cost_abs_x10000,
+        cap_5h_x10000: bundle.cap.cap_5h_p50_x10000,
+        cap_wk_x10000: bundle.cap.cap_wk_p50_x10000,
+        quality: quality,
+    })
+    if !findings_res.ok {
+        fail_with(findings_res.error)
+        return
+    }
+    atomic_text("${root}/FINDINGS.md", findings_res.content)?
+
+    let page = render_codex_dashboard(hsummary, bundle)
+
+    // Strict public export into <stage_dir>.
+    let h_out = sanitize_public_csv_strict("history", history_out_text)
+    if !h_out.ok {
+        fail_with("Privacy check failed on history.csv (${h_out.error_code}): ${h_out.error_message}")
+        return
+    }
+    let d_out = sanitize_public_csv_strict("daily", daily_final_text)
+    if !d_out.ok {
+        fail_with("Privacy check failed on daily_history.csv (${d_out.error_code}): ${d_out.error_message}")
+        return
+    }
+    let plan_export_text = if plan_data.periods.header.len() == 0 {
+        "window,plan,start,end,as_of,start_utc,end_utc,as_of_utc,status,used_pct,accounting_complete\n"
+    } else {
+        history_text(plan_data.periods)
+    }
+    let p_out = sanitize_public_csv_strict("plan", plan_export_text)
+    if !p_out.ok {
+        fail_with("Privacy check failed on plan_history.csv (${p_out.error_code}): ${p_out.error_message}")
+        return
+    }
+    let f_out = sanitize_public_findings_strict(findings_res.content)
+    if !f_out.ok {
+        fail_with("Privacy check failed on FINDINGS.md (${f_out.error_code}): ${f_out.error_message}")
+        return
+    }
+
+    std.sys.Fs.make_dir_all("${stage}/examples")?
+    atomic_text("${stage}/index.html", page)?
+    atomic_text("${stage}/examples/history.csv", h_out.content)?
+    atomic_text("${stage}/examples/daily_history.csv", d_out.content)?
+    atomic_text("${stage}/examples/plan_history.csv", p_out.content)?
+    atomic_text("${stage}/examples/FINDINGS.md", f_out.content)?
+
+    // Archive the rates revision used for this run.
+    std.sys.Fs.make_dir_all("${root}/archive/rates")?
+    std.sys.Fs.write_atomic("${root}/archive/rates/${rate}.json", rates_bytes.view_of())?
+
+    let quota_label = if meter.live { "live" } else { "saved/offline" }
+    let bsign = if bridge.delta_cost_neg { "-" } else { "+" }
+    std.sys.Stdio.write_out("Codex Publish\n")?
+    std.sys.Stdio.write_out("  Quota   : ${quota_label}\n")?
+    std.sys.Stdio.write_out("  Lifetime: ${fmt_commas(summary.calls)} calls | ${fmt_compact_u64(summary.total)} tokens | ${priced_value(summary)}\n")?
+    let cache_line = if today_cache_note != "" {
+        "${fmt_pct_x10(cache_hit_pct_x10(summary.fresh, summary.cached))} hit | ${today_cache_note}"
+    } else {
+        "${fmt_pct_x10(cache_hit_pct_x10(summary.fresh, summary.cached))} hit"
+    }
+    std.sys.Stdio.write_out("  Cache   : ${cache_line}\n")?
+    std.sys.Stdio.write_out("  7d trend: ${fmt_dollars_x10000(bridge.prior_cost_x10000)} -> ${fmt_dollars_x10000(bridge.recent_cost_x10000)} (${bsign}${fmt_dollars_x10000(bridge.delta_cost_abs_x10000)})\n")?
+    std.sys.Stdio.write_out("  Built   : index.html (${page.len()} bytes)\n")?
+}

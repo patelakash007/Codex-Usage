@@ -1,0 +1,188 @@
+namespace codex_usage
+
+// Decimal plan-limit history ingestion and account-scope isolation.
+
+pub struct PlanData {
+    pub periods: HistoryData
+    pub details: HistoryData
+    pub daily: HistoryData
+    pub scope: str
+    pub switched: bool
+    pub changed: bool
+    pub daily_changed: bool
+}
+
+fn cache_scope(root: str) -> str needs { std.sys.Fs } {
+    if read_text("${root}/.blood-account-scope") is .Some(text) {
+        return clean_label(text.trim(), "")
+    }
+    let old = read_text("${root}/account_history.json") ?? ""
+    clean_label(json_extract_string(old, "scope"), "")
+}
+
+fn plan_period(p: str, asof: std.time.Timestamp, mut data: PlanData) needs { std.sys.Clock } {
+    let minutes = json_extract_u64(p, "window_minutes") ?? 0
+    if minutes != 300 && minutes != 10080 { return }
+    let start_iso = json_extract_string(p, "starts_at")
+    let end_iso = json_extract_string(p, "ends_at")
+    let .Some(start) = (try std.time.parse_rfc3339(start_iso)).ok() else { return }
+    let .Some(end) = (try std.time.parse_rfc3339(end_iso)).ok() else { return }
+    if start.ns >= end.ns || start.ns > asof.ns { return }
+    let plan = clean_label(json_extract_string(p, "plan_type"), "")
+    if plan == "" { return }
+    let complete = json_extract_bool(p, "accounting_complete")
+    let bp_opt = json_extract_number_x1e8(p, "used_basis_points")
+    let pct_opt: Option<u64> = .None
+    if bp_opt is .Some(bp) { pct_opt = .Some((bp + 50) / 100) }
+    let window = if minutes == 300 { "5 hours" } else { "Weekly" }
+    let fields = Map.new<str, str>()
+    fields.insert("window", window.clone())
+    fields.insert("plan", plan)
+    fields.insert("start", local_stamp(start, "%Y-%m-%d %H:%M"))
+    fields.insert("end", local_stamp(end, "%Y-%m-%d %H:%M"))
+    fields.insert("as_of", local_stamp(asof, "%Y-%m-%d %H:%M"))
+    fields.insert("start_utc", std.time.format_rfc3339(start).replace("Z", "+00:00"))
+    fields.insert("end_utc", std.time.format_rfc3339(end).replace("Z", "+00:00"))
+    fields.insert("as_of_utc", std.time.format_rfc3339(asof).replace("Z", "+00:00"))
+    let status = if pct_opt.is_none() { "Unknown" }
+        else if !complete { "Incomplete" }
+        else if end.ns > asof.ns { "Through report date" }
+        else { "Ended" }
+    fields.insert("status", status)
+    let period = fields.clone()
+    period.insert("used_pct", if pct_opt is .Some(v) { fmt_frac_x1e8(v) } else { "" })
+    period.insert("accounting_complete", if complete { "True" } else { "False" })
+    let pk: Vec<str> = ["window", "start_utc"]
+    let ph = data.periods.header.view_of()
+    for r in data.periods.rows {
+        let row = r.view_of()
+        if cell(row, column(ph, "window")) != window || cell(row, column(ph, "start_utc")) != (fields.lookup("start_utc") ?? "") { continue }
+        let saved = cell(row, column(ph, "as_of_utc"))
+        if (try std.time.parse_rfc3339(saved)).ok() is .Some(previous) {
+            if previous.ns > asof.ns { return }
+        }
+    }
+    upsert_row(mut data.periods, period, pk.view_of())
+    data.changed = true
+    if find_json_key_array(p, "breakdowns") is .Some(groups_arr) {
+        let groups = json_array_objects(groups_arr)
+        let gi: u64 = 0
+        while gi < groups.len() {
+            let group = groups[gi]
+            let dim = json_extract_string(group, "dimension")
+            if dim == "model" || dim == "surface" || dim == "turn_trigger" || dim == "thread_source" {
+                if find_json_key_array(group, "rows") is .Some(rows_arr) {
+                    let entries = json_array_objects(rows_arr)
+                    let ei: u64 = 0
+                    while ei < entries.len() {
+                        let entry = entries[ei]
+                        let category = clean_label(json_extract_string(entry, "key"), "")
+                        let bp_opt = json_extract_number_x1e8(entry, "basis_points")
+                        if category != "" && bp_opt is .Some(bp) {
+                            let pts_x1e8 = (bp + 50) / 100
+                            let detail = fields.clone()
+                            detail.insert("dimension", dim.clone())
+                            detail.insert("category", category)
+                            detail.insert("points", fmt_frac_x1e8(pts_x1e8))
+                            let dk: Vec<str> = ["window", "start_utc", "dimension", "category"]
+                            upsert_row(mut data.details, detail, dk.view_of())
+                        }
+                        ei = ei + 1
+                    }
+                }
+            }
+            gi = gi + 1
+        }
+    }
+}
+
+fn ingest_plan(reply: str, mut data: PlanData) needs { std.sys.Clock } {
+    let bytes = std.bytes.of_str(reply)
+    if (try std.json.Doc.parse_bytes(bytes.view_of())).is_err() { return }
+    let asof_text = json_extract_string(reply, "data_as_of")
+    let .Some(asof) = (try std.time.parse_rfc3339(asof_text)).ok() else { return }
+    if find_json_key_array(reply, "periods") is .Some(arr) {
+        let periods = json_array_objects(arr)
+        let i: u64 = 0
+        while i < periods.len() {
+            plan_period(periods[i], asof, mut data)
+            i = i + 1
+        }
+    }
+}
+
+fn ingest_account_daily(reply: str, mut data: PlanData) {
+    let bytes = std.bytes.of_str(reply)
+    if (try std.json.Doc.parse_bytes(bytes.view_of())).is_err() { return }
+    let result = find_json_key_object(reply, "result") ?? ""
+    if result == "" { return }
+    if find_json_key_array(result, "dailyUsageBuckets") is .Some(arr) {
+        let days = json_array_objects(arr)
+        let key: Vec<str> = ["day_utc"]
+        let i: u64 = 0
+        while i < days.len() {
+            let item = days[i]
+            let date = json_extract_string(item, "startDate")
+            let tokens = json_extract_u64(item, "tokens") ?? std.u64.MAX
+            if tokens != std.u64.MAX && (try std.time.parse_date(date)).is_ok() {
+                let row = Map.new<str, str>()
+                row.insert("day_utc", date)
+                row.insert("tokens", "${tokens}")
+                upsert_row(mut data.daily, row, key.view_of())
+                data.daily_changed = true
+            }
+            i = i + 1
+        }
+    }
+}
+
+fn account_history(root: str, meter: Meter) -> PlanData needs { std.sys.Fs, std.sys.Clock } {
+    let existing_scope = cache_scope(root)
+    let switched = meter.scope != "" && meter.scope != existing_scope
+    let hide = meter.live && meter.scope == ""
+    let data = PlanData {
+        periods: if switched || hide { empty_history() } else { read_history("${root}/plan_history.csv") },
+        details: if switched || hide { empty_history() } else { read_history("${root}/plan_breakdown.csv") },
+        daily: if switched || hide { empty_history() } else { read_history("${root}/account_daily.csv") },
+        scope: meter.scope.clone(), switched, changed: false, daily_changed: false,
+    }
+    if meter.plan_reply != "" && data.periods.valid && data.details.valid {
+        let candidate = PlanData {
+            periods: data.periods.clone(), details: data.details.clone(), daily: empty_history(),
+            scope: "", switched: false, changed: false, daily_changed: false,
+        }
+        ingest_plan(meter.plan_reply, mut candidate)
+        data.periods = candidate.periods
+        data.details = candidate.details
+        data.changed = candidate.changed
+    }
+    if meter.usage_reply != "" && data.daily.valid {
+        let candidate = PlanData {
+            periods: empty_history(), details: empty_history(), daily: data.daily.clone(),
+            scope: "", switched: false, changed: false, daily_changed: false,
+        }
+        ingest_account_daily(meter.usage_reply, mut candidate)
+        data.daily = candidate.daily
+        data.daily_changed = candidate.daily_changed
+    }
+    data
+}
+
+test "plan history stores exact used percentage and breakdown points" {
+    provide { std.sys.Clock.Fixed } {
+        let data = PlanData {
+            periods: HistoryData { header: ["window","plan","start","end","as_of","start_utc","end_utc","as_of_utc","status","used_pct","accounting_complete"], rows: [], valid: true },
+            details: HistoryData { header: ["window","plan","start","end","as_of","start_utc","end_utc","as_of_utc","status","dimension","category","points"], rows: [], valid: true },
+            daily: empty_history(), scope: "", switched: false, changed: false, daily_changed: false,
+        }
+        let reply = "{\"data_as_of\":\"2026-12-27T00:00:00+00:00\",\"periods\":[{\"window_minutes\":10080,\"starts_at\":\"2026-12-23T20:33:59+00:00\",\"ends_at\":\"2026-12-30T20:33:59+00:00\",\"plan_type\":\"plus\",\"accounting_complete\":true,\"used_basis_points\":4527.87699,\"breakdowns\":[{\"dimension\":\"model\",\"rows\":[{\"key\":\"gpt-6.3-astra\",\"basis_points\":1234.5}]}]}]}"
+        ingest_plan(reply, mut data)
+        assert data.changed
+        assert data.periods.rows.len() == 1
+        assert data.details.rows.len() == 1
+        let p = data.periods.rows[0]
+        assert cell(p.view_of(), column(data.periods.header.view_of(), "used_pct")) == "45.27876990"
+        let d = data.details.rows[0]
+        assert cell(d.view_of(), column(data.details.header.view_of(), "points")) == "12.34500000"
+    }
+}

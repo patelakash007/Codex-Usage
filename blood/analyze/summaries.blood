@@ -1,0 +1,246 @@
+namespace codex_usage
+
+// Exact fixed-point usage summaries, history summaries, and history row fields.
+
+fn empty_summary() -> UsageSummary {
+    UsageSummary {
+        calls: 0, fresh: 0, cached: 0, output: 0, reasoning: 0, visible: 0, total: 0, unpriced: 0,
+        cost_micro: 0, cost_uncached_micro: 0, cost_fresh_micro: 0, cost_cache_micro: 0,
+        cost_thinking_micro: 0, cost_visible_micro: 0,
+        cost_x10000: 0, cost_uncached_x10000: 0, cost_fresh_x10000: 0, cost_cache_x10000: 0,
+        cost_thinking_x10000: 0, cost_visible_x10000: 0, cache_saved_x10000: 0,
+    }
+}
+
+fn finalize_usage(mut s: UsageSummary) {
+    s.cost_x10000 = micro_to_x10000(s.cost_micro)
+    s.cost_uncached_x10000 = micro_to_x10000(s.cost_uncached_micro)
+    s.cost_fresh_x10000 = micro_to_x10000(s.cost_fresh_micro)
+    s.cost_cache_x10000 = micro_to_x10000(s.cost_cache_micro)
+    s.cost_thinking_x10000 = micro_to_x10000(s.cost_thinking_micro)
+    s.cost_visible_x10000 = micro_to_x10000(s.cost_visible_micro)
+    s.cache_saved_x10000 = if s.cost_uncached_x10000 > s.cost_x10000 {
+        s.cost_uncached_x10000 - s.cost_x10000
+    } else { 0 }
+}
+
+fn add_call(mut s: UsageSummary, c: CodexCallSample) {
+    s.calls = s.calls + 1
+    s.fresh = s.fresh + c.fresh_in
+    s.cached = s.cached + c.cache_read
+    s.output = s.output + c.out
+    s.reasoning = s.reasoning + c.thinking
+    s.visible = s.visible + c.visible
+    s.total = s.total + c.total
+    if c.known_price {
+        s.cost_micro = s.cost_micro + c.cost_micro
+        s.cost_uncached_micro = s.cost_uncached_micro + c.uncached_micro
+        let fresh_cost = token_micro_usd(c.fresh_in, c.rate_fresh_x10000)
+        let cache_cost = token_micro_usd(c.cache_read, c.rate_cache_x10000)
+        let out_cost = if c.cost_micro >= fresh_cost + cache_cost { c.cost_micro - fresh_cost - cache_cost } else { 0 }
+        let think_cost = if c.out > 0 { mul_div_u64(out_cost, c.thinking, c.out) } else { 0 }
+        s.cost_fresh_micro = s.cost_fresh_micro + fresh_cost
+        s.cost_cache_micro = s.cost_cache_micro + cache_cost
+        s.cost_thinking_micro = s.cost_thinking_micro + think_cost
+        s.cost_visible_micro = s.cost_visible_micro + (out_cost - think_cost)
+    } else {
+        s.unpriced = s.unpriced + 1
+    }
+}
+
+fn summarize_samples(calls: [CodexCallSample]) -> UsageSummary {
+    let s = empty_summary()
+    let i: u64 = 0
+    while i < calls.len() {
+        add_call(mut s, calls[i])
+        i = i + 1
+    }
+    finalize_usage(mut s)
+    s
+}
+
+fn window_summary(calls: [CodexCallSample], now_sec: u64, span_sec: u64) -> UsageSummary {
+    let s = empty_summary()
+    let i: u64 = 0
+    while i < calls.len() {
+        let c = calls[i]
+        if c.ts_sec <= now_sec && (now_sec - c.ts_sec) <= span_sec {
+            add_call(mut s, c)
+        }
+        i = i + 1
+    }
+    finalize_usage(mut s)
+    s
+}
+
+fn priced_value(s: UsageSummary) -> str {
+    if s.calls > 0 && s.calls == s.unpriced { return "Unavailable" }
+    let value = fmt_dollars_x10000(s.cost_x10000)
+    if s.unpriced > 0 { "${value} · priced only" } else { value }
+}
+
+fn usage_fields(s: UsageSummary) -> Map<str, str> {
+    let fields = Map.new<str, str>()
+    fields.insert("calls", "${s.calls}")
+    fields.insert("fresh_in", "${s.fresh}")
+    fields.insert("cache_read", "${s.cached}")
+    fields.insert("out", "${s.output}")
+    fields.insert("thinking", "${s.reasoning}")
+    fields.insert("visible", "${s.visible}")
+    fields.insert("total", "${s.total}")
+    fields.insert("unpriced", "${s.unpriced}")
+    fields.insert("cost", fmt_x10000_plain(s.cost_x10000))
+    fields.insert("cost_uncached", fmt_x10000_plain(s.cost_uncached_x10000))
+    fields.insert("cost_fresh", fmt_x10000_plain(s.cost_fresh_x10000))
+    fields.insert("cost_cache", fmt_x10000_plain(s.cost_cache_x10000))
+    fields.insert("cost_thinking", fmt_x10000_plain(s.cost_thinking_x10000))
+    fields.insert("cost_visible", fmt_x10000_plain(s.cost_visible_x10000))
+    fields.insert("cache_saved", fmt_x10000_plain(s.cache_saved_x10000))
+    fields.insert("cache_hit_pct", fmt_pct_x10_plain(cache_hit_pct_x10(s.fresh, s.cached)))
+    fields.insert("thinking_pct", fmt_pct_x10_plain(pct_x10_ratio(s.reasoning, s.output)))
+    fields
+}
+
+fn add_window_fields(mut fields: Map<str, str>, name: str, reading: Option<Window>) {
+    if reading is .Some(w) {
+        fields.insert(name.clone(), fmt_used_pct_plain_x1e8(w.used_x1e8))
+        fields.insert("${name}_reset", "${w.reset}")
+        fields.insert("${name}_min", "${w.minutes}")
+    }
+}
+
+fn check_fields(s: UsageSummary, local_5h: UsageSummary, meter: Meter, stamp: str, version: str, rate: str, quality: bool) -> Map<str, str> {
+    let fields = usage_fields(s)
+    fields.insert("local_5h_calls", "${local_5h.calls}")
+    fields.insert("local_5h_tokens", "${local_5h.total}")
+    fields.insert("local_5h_cost", fmt_x10000_plain(local_5h.cost_x10000))
+    fields.insert("timestamp", stamp.clone())
+    fields.insert("trigger", "manual")
+    fields.insert("version", version.clone())
+    fields.insert("rate_id", rate.clone())
+    fields.insert("scope", meter.scope.clone())
+    fields.insert("live", if meter.live { "True" } else { "False" })
+    fields.insert("measured", meter.measured.clone())
+    fields.insert("quality", if quality { "complete" } else { "partial" })
+    fields.insert("plan", meter.plan.clone())
+    add_window_fields(mut fields, "short", meter.short)
+    add_window_fields(mut fields, "week", meter.week)
+    if meter.reset_credits is .Some(n) { fields.insert("reset_credits", "${n}") }
+    fields
+}
+
+fn summarize_history_rows(rows: Vec<HistoryRow>) -> HistorySummary {
+    let days = std.Set.new<u64>()
+    let tok_vals = std.Vec.new<u64>()
+    let usd_vals = std.Vec.new<u64>()
+    let tok_max: u64 = 0
+    let usd_max: u64 = 0
+    let latest_calls: u64 = 0
+    let latest_life_tokens: u64 = 0
+    let latest_life_usd: u64 = 0
+    let latest_5h_tokens: u64 = 0
+    let latest_5h_usd: u64 = 0
+    let i: u64 = 0
+    while i < rows.len() {
+        let r = rows[i]
+        days.insert(day_key_str(r.timestamp_local))
+        if r.has_local_5h_tokens {
+            tok_vals.push(r.local_5h_tokens)
+            if r.local_5h_tokens > tok_max { tok_max = r.local_5h_tokens }
+            latest_5h_tokens = r.local_5h_tokens
+        }
+        if r.has_local_5h_cost {
+            usd_vals.push(r.local_5h_cost_x10000)
+            if r.local_5h_cost_x10000 > usd_max { usd_max = r.local_5h_cost_x10000 }
+            latest_5h_usd = r.local_5h_cost_x10000
+        }
+        latest_calls = r.lifetime_calls
+        latest_life_tokens = r.lifetime_total_tokens
+        latest_life_usd = r.lifetime_api_usd_x10000
+        i = i + 1
+    }
+    HistorySummary {
+        rows: rows.len(),
+        days: days.len(),
+        tok_max: tok_max,
+        tok_p50: median_u64(tok_vals),
+        tok_p95: percentile_u64(tok_vals, 95),
+        latest_calls: latest_calls,
+        latest_life_tokens: latest_life_tokens,
+        latest_life_usd_x10000: latest_life_usd,
+        latest_5h_tokens: latest_5h_tokens,
+        latest_5h_usd_x10000: latest_5h_usd,
+        usd_5h_p50_x10000: median_u64(usd_vals),
+        usd_5h_p95_x10000: percentile_u64(usd_vals, 95),
+        usd_5h_peak_x10000: usd_max,
+    }
+}
+
+fn saved_window_from_row(r: HistoryRow, short: bool) -> Option<Window> {
+    let used_pct_x10000 = if short { r.short_used_x10000 } else { r.week_used_x10000 }
+    let reset = if short { r.short_reset } else { r.week_reset }
+    let minutes = if short { r.short_min } else { r.week_min }
+    if used_pct_x10000 > 1000000 || reset == 0 || !window_minutes_ok(minutes) { return .None }
+    .Some(Window { used_x1e8: used_pct_x10000 * 100, reset, minutes })
+}
+
+fn history_meter(rows: [HistoryRow]) -> Meter {
+    let i = rows.len()
+    while i > 0 {
+        i = i - 1
+        let row = rows[i]
+        let meter = empty_meter()
+        meter.short = saved_window_from_row(row, true)
+        meter.week = saved_window_from_row(row, false)
+        if meter.short.is_some() || meter.week.is_some() {
+            meter.plan = clean_label(row.plan, "unknown")
+            let measured = if row.measured != "" { row.measured } else { row.timestamp_local }
+            meter.measured = clean_label(measured, "")
+            return meter
+        }
+    }
+    empty_meter()
+}
+
+test "summary retains unpriced tokens and prices cache once" {
+    let scan = new_codex_scan()
+    scan.calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 1, ts_sec: 1000, day_local: "2026-12-27", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 500000, cache_read: 500000, out: 100000, thinking: 10000, visible: 90000, total: 1100000,
+        cache_writes: 0, known_price: true, cost_micro: 2050000, uncached_micro: 3000000,
+        rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+    })
+    scan.calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 2, ts_sec: 2000, day_local: "2026-12-27", hour_local: 12,
+        model: "unknown", effort: "high", variant_label: "unknown · high",
+        fresh_in: 10, cache_read: 0, out: 2, thinking: 1, visible: 1, total: 12,
+        cache_writes: 0, known_price: false, cost_micro: 0, uncached_micro: 0,
+        rate_fresh_x10000: 0, rate_cache_x10000: 0, complete: true, user_linked: true,
+    })
+    let s = summarize_samples(scan.calls.view_of())
+    assert s.calls == 2 && s.unpriced == 1
+    assert s.total == 1100012
+    assert s.cost_x10000 == 20500
+    assert s.cost_uncached_x10000 == 30000
+    assert s.cache_saved_x10000 == 9500
+    assert s.cost_fresh_x10000 == 10000
+    assert s.cost_cache_x10000 == 500
+    assert s.cost_thinking_x10000 == 1000
+    assert s.cost_visible_x10000 == 9000
+    let w = window_summary(scan.calls.view_of(), 3000, 1500)
+    assert w.calls == 1
+}
+
+test "saved history stats and meter windows parse exact percentages" {
+    let rows: Vec<HistoryRow> = [
+        HistoryRow { timestamp_local: "2026-12-27 10:00:00", cli_version: "1", scope: "a", rate_id: "r", live: true, measured: "m", quality: "complete", plan: "plus", short_used_x10000: 0, short_reset: 0, short_min: 0, week_used_x10000: 820000, week_reset: 1798381433, week_min: 10080, has_reset_credits: true, reset_credits: 2, lifetime_fresh_in: 1, lifetime_cache_read: 2, lifetime_out: 3, lifetime_thinking: 1, lifetime_visible: 2, lifetime_total_tokens: 100, lifetime_api_usd_x10000: 15000, lifetime_uncached_usd_x10000: 20000, lifetime_calls: 10, lifetime_unpriced: 0, local_5h_calls: 1, has_local_5h_tokens: true, local_5h_tokens: 100, has_local_5h_cost: true, local_5h_cost_x10000: 2500 },
+    ]
+    let hs = summarize_history_rows(rows.clone())
+    assert hs.rows == 1 && hs.latest_calls == 10 && hs.latest_5h_tokens == 100
+    assert hs.usd_5h_p50_x10000 == 2500 && hs.usd_5h_peak_x10000 == 2500
+    let meter = history_meter(rows)
+    assert meter.plan == "plus"
+    let w = meter.week ?? Window { used_x1e8: 0, reset: 0, minutes: 0 }
+    assert w.used_x1e8 == 82000000 && w.reset == 1798381433 && w.minutes == 10080
+}

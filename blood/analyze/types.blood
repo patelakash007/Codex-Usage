@@ -1,0 +1,58 @@
+namespace codex_usage
+
+// Exact fixed-point summary types shared by storage and dashboard.
+
+pub struct UsageSummary {
+    pub calls: u64
+    pub fresh: u64
+    pub cached: u64
+    pub output: u64
+    pub reasoning: u64
+    pub visible: u64
+    pub total: u64
+    pub unpriced: u64
+    pub cost_micro: u64
+    pub cost_uncached_micro: u64
+    pub cost_fresh_micro: u64
+    pub cost_cache_micro: u64
+    pub cost_thinking_micro: u64
+    pub cost_visible_micro: u64
+    pub cost_x10000: u64
+    pub cost_uncached_x10000: u64
+    pub cost_fresh_x10000: u64
+    pub cost_cache_x10000: u64
+    pub cost_thinking_x10000: u64
+    pub cost_visible_x10000: u64
+    pub cache_saved_x10000: u64
+}
+
+pub struct PeriodBridge {
+    pub prior_days: u64
+    pub recent_days: u64
+    pub prior_calls: u64
+    pub recent_calls: u64
+    pub prior_tokens: u64
+    pub recent_tokens: u64
+    pub prior_cost_x10000: u64
+    pub recent_cost_x10000: u64
+    pub prior_cache_hit_x10: u64
+    pub recent_cache_hit_x10: u64
+    pub delta_cost_neg: bool
+    pub delta_cost_abs_x10000: u64
+}
+
+pub struct HistorySummary {
+    pub rows: u64
+    pub days: u64
+    pub tok_max: u64
+    pub tok_p50: u64
+    pub tok_p95: u64
+    pub latest_calls: u64
+    pub latest_life_tokens: u64
+    pub latest_life_usd_x10000: u64
+    pub latest_5h_tokens: u64
+    pub latest_5h_usd_x10000: u64
+    pub usd_5h_p50_x10000: u64
+    pub usd_5h_p95_x10000: u64
+    pub usd_5h_peak_x10000: u64
+}

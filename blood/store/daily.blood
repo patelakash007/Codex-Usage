@@ -1,0 +1,98 @@
+namespace codex_usage
+
+// Merge freshly scanned daily totals into daily_history.csv without losing
+// older days, higher historical totals, or cost breakdown columns.
+
+fn daily_row_from_summary(day: str, rate: str, s: UsageSummary) -> str {
+    "${day},${rate},${s.fresh},${s.cached},${s.output},${s.reasoning},${s.visible},${s.total},${fmt_x10000_plain(s.cost_x10000)},${fmt_x10000_plain(s.cost_uncached_x10000)},${fmt_x10000_plain(s.cost_fresh_x10000)},${fmt_x10000_plain(s.cost_cache_x10000)},${fmt_x10000_plain(s.cost_thinking_x10000)},${fmt_x10000_plain(s.cost_visible_x10000)},${s.calls},${fmt_x10000_plain(s.cache_saved_x10000)},${fmt_pct_x10_plain(cache_hit_pct_x10(s.fresh, s.cached))},${fmt_pct_x10_plain(pct_x10_ratio(s.reasoning, s.output))},${s.unpriced}\n"
+}
+
+fn merge_scan_into_daily_csv(existing_rows: Vec<DailyRow>, calls: [CodexCallSample], rate: str, today_str: str) -> str {
+    let by_day = breakdown_days(calls)
+    let old_map = Map.new<str, DailyRow>()
+    let first_day = today_str.clone()
+    let last_day = today_str.clone()
+    let i: u64 = 0
+    while i < existing_rows.len() {
+        let r = existing_rows[i]
+        if r.day.len() == 10 {
+            if r.day < first_day { first_day = r.day.clone() }
+            if r.day > last_day { last_day = r.day.clone() }
+            old_map.insert(r.day.clone(), r.clone())
+        }
+        i = i + 1
+    }
+    for k in by_day.keys_view() {
+        if k.len() == 10 {
+            if k < first_day { first_day = k.clone() }
+            if k > last_day { last_day = k.clone() }
+        }
+    }
+
+    let out = "day,rate,fresh_in,cache_read,out,thinking,visible,total,cost,cost_uncached,cost_fresh,cost_cache,cost_thinking,cost_visible,calls,cache_saved,cache_hit_pct,thinking_pct,unpriced\n"
+    let .Some(start_d) = (try std.time.parse_date(first_day)).ok() else { return out }
+    let .Some(end_d) = (try std.time.parse_date(last_day)).ok() else { return out }
+    let start_num = std.time.days_from_civil(start_d)
+    let end_num = std.time.days_from_civil(end_d)
+    let cur = start_num
+    while cur <= end_num {
+        let d_str = std.time.format_date(std.time.civil_from_days(cur))
+        let has_scan = by_day.get_view(d_str) is .Some(_)
+        let has_old = old_map.get_view(d_str) is .Some(_)
+        let use_old = false
+        if has_old && !has_scan {
+            use_old = true
+        } else if has_old && has_scan {
+            if old_map.get_view(d_str) is .Some(ov) && by_day.get_view(d_str) is .Some(sv) {
+                if ov.calls > sv.calls || ov.total_tokens > sv.total { use_old = true }
+            }
+        }
+        if use_old {
+            if old_map.get_view(d_str) is .Some(ov) {
+                let out_tok = if ov.out > 0 { ov.out }
+                    else if ov.total_tokens >= ov.fresh_in + ov.cache_read { ov.total_tokens - ov.fresh_in - ov.cache_read }
+                    else { 0 }
+                let th_tok = ov.thinking
+                // Recover the live thinking split when an older retained row missed it.
+                if th_tok == 0 {
+                    if by_day.get_view(d_str) is .Some(sv) {
+                        if sv.reasoning > 0 && sv.reasoning <= out_tok { th_tok = sv.reasoning }
+                    }
+                }
+                let vis_tok = if th_tok > ov.thinking && out_tok >= th_tok { out_tok - th_tok }
+                    else if ov.visible > 0 { ov.visible }
+                    else if out_tok >= th_tok { out_tok - th_tok }
+                    else { 0 }
+                let old_rate = if ov.rate != "" { ov.rate } else { rate }
+                out.push("${d_str},${old_rate},${ov.fresh_in},${ov.cache_read},${out_tok},${th_tok},${vis_tok},${ov.total_tokens},${fmt_x10000_plain(ov.cost_x10000)},${fmt_x10000_plain(ov.cost_uncached_x10000)},${fmt_x10000_plain(ov.cost_fresh_x10000)},${fmt_x10000_plain(ov.cost_cache_x10000)},${fmt_x10000_plain(ov.cost_thinking_x10000)},${fmt_x10000_plain(ov.cost_visible_x10000)},${ov.calls},${fmt_x10000_plain(ov.cache_saved_x10000)},${fmt_pct_x10_plain(cache_hit_pct_x10(ov.fresh_in, ov.cache_read))},${fmt_pct_x10_plain(pct_x10_ratio(th_tok, out_tok))},${ov.unpriced}\n")
+            }
+        } else if by_day.get_view(d_str) is .Some(sv) {
+            out.push(daily_row_from_summary(d_str, rate, sv))
+        } else {
+            out.push("${d_str},${rate},0,0,0,0,0,0,0.00000000,0.00000000,0.00000000,0.00000000,0.00000000,0.00000000,0,0.00000000,0.00000000,0.00000000,0\n")
+        }
+        cur = cur + 1
+    }
+    out
+}
+
+test "daily merge keeps newer dates, higher totals, and recovers thinking" {
+    let old: Vec<DailyRow> = [
+        DailyRow { day: "2026-12-19", rate: "r0", calls: 10, fresh_in: 1000, cache_read: 9000, out: 500, thinking: 0, visible: 500, total_tokens: 10500, cost_x10000: 1000, cost_uncached_x10000: 2000, cost_fresh_x10000: 100, cost_cache_x10000: 200, cost_thinking_x10000: 50, cost_visible_x10000: 650, cache_saved_x10000: 1000, unpriced: 0 },
+        DailyRow { day: "2026-12-29", rate: "r0", calls: 5, fresh_in: 500, cache_read: 4500, out: 200, thinking: 80, visible: 120, total_tokens: 5200, cost_x10000: 500, cost_uncached_x10000: 1000, cost_fresh_x10000: 50, cost_cache_x10000: 100, cost_thinking_x10000: 20, cost_visible_x10000: 330, cache_saved_x10000: 500, unpriced: 0 },
+    ]
+    let scan = new_codex_scan()
+    scan.calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 1, ts_sec: 1797650000, day_local: "2026-12-19", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 800, cache_read: 7200, out: 400, thinking: 180, visible: 220, total: 8400,
+        cache_writes: 0, known_price: true, cost_micro: 80000, uncached_micro: 120000,
+        rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+    })
+    let merged = merge_scan_into_daily_csv(old, scan.calls.view_of(), "r1", "2026-12-28")
+    let rows = parse_daily_table(std.bytes.of_str(merged).view_of())
+    assert rows.len() == 11
+    assert rows[0].day == "2026-12-19" && rows[0].calls == 10 && rows[0].thinking == 180 && rows[0].visible == 320
+    assert rows[0].rate == "r0"
+    assert rows[10].day == "2026-12-29" && rows[10].calls == 5
+}

@@ -1,0 +1,104 @@
+namespace codex_usage
+
+// Lifetime task counts, failed turns, peak task cost, and spike days.
+
+struct TaskAccum {
+    cost_micro: u64
+    failed: bool
+    day: str
+}
+
+fn build_task_insights(calls: [CodexCallSample], turns: [CodexTurnTiming], active_days: u64) -> TaskInsights {
+    let failed_turns = std.Set.new<u64>()
+    let ti: u64 = 0
+    while ti < turns.len() {
+        let t = turns[ti]
+        if t.turn_number > 0 && (t.aborted || t.has_error) {
+            failed_turns.insert(t.turn_number)
+        }
+        ti = ti + 1
+    }
+    let tasks = Map.new<u64, TaskAccum>()
+    let ci: u64 = 0
+    while ci < calls.len() {
+        let c = calls[ci]
+        if c.task_id > 0 {
+            let acc = tasks.remove(c.task_id) ?? TaskAccum {
+                cost_micro: 0,
+                failed: false,
+                day: c.day_local.clone(),
+            }
+            acc.cost_micro = acc.cost_micro + c.cost_micro
+            if failed_turns.contains(c.task_id) { acc.failed = true }
+            tasks.insert(c.task_id, acc)
+        }
+        ci = ci + 1
+    }
+
+    let failed_tasks: u64 = 0
+    let max_cost: u64 = 0
+    let max_cost_day = ""
+    for tid in tasks.keys_view() {
+        if tasks.get_view(tid) is .Some(a) {
+            let cost = micro_to_x10000(a.cost_micro)
+            if a.failed { failed_tasks = failed_tasks + 1 }
+            if cost > max_cost {
+                max_cost = cost
+                max_cost_day = a.day.clone()
+            }
+        }
+    }
+    let task_count = tasks.len()
+    TaskInsights {
+        tasks: task_count,
+        tasks_per_active_day_x10: if active_days > 0 { (task_count * 10 + active_days / 2) / active_days } else { 0 },
+        cost_max_x10000: max_cost,
+        cost_max_day: max_cost_day,
+        failed_tasks: failed_tasks,
+    }
+}
+
+fn build_anomaly_days(drows: [DailyRow]) -> Vec<DayHeatCell> {
+    let costs = Vec.new<u64>()
+    let i: u64 = 0
+    while i < drows.len() {
+        if drows[i].cost_x10000 > 0 { costs.push(drows[i].cost_x10000) }
+        i = i + 1
+    }
+    let p95 = percentile_u64(costs, 95)
+    let raw = Vec.new<DayHeatCell>()
+    i = 0
+    while i < drows.len() {
+        let r = drows[i]
+        if r.cost_x10000 > p95 && r.cost_x10000 > 0 {
+            raw.push(DayHeatCell { day: r.day.clone(), tokens: r.total_tokens, cost_x10000: r.cost_x10000, calls: r.calls, level: 0 })
+        }
+        i = i + 1
+    }
+    let out = Vec.new<DayHeatCell>()
+    let used = Vec.filled<bool>(raw.len(), false)
+    let k: u64 = 0
+    while k < raw.len() && k < 3 {
+        let best: u64 = std.u64.MAX
+        let j: u64 = 0
+        while j < raw.len() {
+            if !used[j] && (best == std.u64.MAX || raw[j].cost_x10000 > raw[best].cost_x10000) {
+                best = j
+            }
+            j = j + 1
+        }
+        if best != std.u64.MAX {
+            used[best] = true
+            out.push(raw[best].clone())
+        }
+        k = k + 1
+    }
+    out
+}
+
+fn empty_task_insights() -> TaskInsights {
+    TaskInsights {
+        tasks: 0, tasks_per_active_day_x10: 0,
+        cost_max_x10000: 0, cost_max_day: "", failed_tasks: 0,
+    }
+}

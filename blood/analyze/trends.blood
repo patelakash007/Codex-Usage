@@ -1,0 +1,117 @@
+namespace codex_usage
+
+// 7-day bridge, reset-credit changes, per-day scan buckets, and chart windows.
+
+fn compute_weekly_bridge(rows: [DailyRow]) -> PeriodBridge {
+    let total = rows.len()
+    let recent_start = if total > 7 { total - 7 } else { 0 }
+    let prior_start = if recent_start > 7 { recent_start - 7 } else { 0 }
+    let p_calls: u64 = 0
+    let p_fresh: u64 = 0
+    let p_cache: u64 = 0
+    let p_toks: u64 = 0
+    let p_cost: u64 = 0
+    let k = prior_start
+    while k < recent_start {
+        let r = rows[k]
+        p_calls = p_calls + r.calls
+        p_fresh = p_fresh + r.fresh_in
+        p_cache = p_cache + r.cache_read
+        p_toks = p_toks + r.total_tokens
+        p_cost = p_cost + r.cost_x10000
+        k = k + 1
+    }
+    let r_calls: u64 = 0
+    let r_fresh: u64 = 0
+    let r_cache: u64 = 0
+    let r_toks: u64 = 0
+    let r_cost: u64 = 0
+    let m = recent_start
+    while m < total {
+        let r = rows[m]
+        r_calls = r_calls + r.calls
+        r_fresh = r_fresh + r.fresh_in
+        r_cache = r_cache + r.cache_read
+        r_toks = r_toks + r.total_tokens
+        r_cost = r_cost + r.cost_x10000
+        m = m + 1
+    }
+    let neg = r_cost < p_cost
+    let diff = if neg { p_cost - r_cost } else { r_cost - p_cost }
+    PeriodBridge {
+        prior_days: recent_start - prior_start,
+        recent_days: total - recent_start,
+        prior_calls: p_calls,
+        recent_calls: r_calls,
+        prior_tokens: p_toks,
+        recent_tokens: r_toks,
+        prior_cost_x10000: p_cost,
+        recent_cost_x10000: r_cost,
+        prior_cache_hit_x10: cache_hit_pct_x10(p_fresh, p_cache),
+        recent_cache_hit_x10: cache_hit_pct_x10(r_fresh, r_cache),
+        delta_cost_neg: neg,
+        delta_cost_abs_x10000: diff,
+    }
+}
+
+fn count_reset_increases(rows: [HistoryRow]) -> u64 {
+    let increases: u64 = 0
+    let previous: Option<u64> = .None
+    let previous_scope = ""
+    let previous_week_reset: u64 = 0
+    let previous_plan = ""
+    let i: u64 = 0
+    while i < rows.len() {
+        let r = rows[i]
+        if r.has_reset_credits {
+            if previous is .Some(old) && r.reset_credits > old && r.scope != "" && r.scope == previous_scope
+                && r.week_reset != 0 && r.week_reset == previous_week_reset && r.plan == previous_plan {
+                increases = increases + 1
+            }
+            previous = .Some(r.reset_credits)
+            previous_scope = r.scope.clone()
+            previous_week_reset = r.week_reset
+            previous_plan = r.plan.clone()
+        }
+        i = i + 1
+    }
+    increases
+}
+
+fn breakdown_days(calls: [CodexCallSample]) -> Map<str, UsageSummary> {
+    let buckets = Map.new<str, UsageSummary>()
+    let i: u64 = 0
+    while i < calls.len() {
+        let c = calls[i]
+        if c.day_local.len() == 10 {
+            let s = buckets.remove(c.day_local) ?? empty_summary()
+            add_call(mut s, c)
+            buckets.insert(c.day_local.clone(), s)
+        }
+        i = i + 1
+    }
+    let keys = buckets.keys_view().to_vec()
+    for day in keys {
+        if buckets.remove(day) is .Some(s) {
+            finalize_usage(mut s)
+            buckets.insert(day.clone(), s)
+        }
+    }
+    buckets
+}
+
+test "bridge and reset increases use exact daily history" {
+    let rows: Vec<DailyRow> = [
+        DailyRow { day: "2026-12-01", rate: "r1", calls: 1, fresh_in: 100, cache_read: 900, out: 10, thinking: 2, visible: 8, total_tokens: 1010, cost_x10000: 10000, cost_uncached_x10000: 20000, cost_fresh_x10000: 1000, cost_cache_x10000: 2000, cost_thinking_x10000: 500, cost_visible_x10000: 6500, cache_saved_x10000: 5000, unpriced: 0 },
+        DailyRow { day: "2026-12-02", rate: "r1", calls: 1, fresh_in: 100, cache_read: 900, out: 10, thinking: 2, visible: 8, total_tokens: 1010, cost_x10000: 20000, cost_uncached_x10000: 40000, cost_fresh_x10000: 2000, cost_cache_x10000: 4000, cost_thinking_x10000: 1000, cost_visible_x10000: 13000, cache_saved_x10000: 5000, unpriced: 0 },
+        DailyRow { day: "2026-12-03", rate: "r1", calls: 1, fresh_in: 100, cache_read: 900, out: 10, thinking: 2, visible: 8, total_tokens: 1010, cost_x10000: 30000, cost_uncached_x10000: 60000, cost_fresh_x10000: 3000, cost_cache_x10000: 6000, cost_thinking_x10000: 1500, cost_visible_x10000: 19500, cache_saved_x10000: 5000, unpriced: 0 },
+    ]
+    let b = compute_weekly_bridge(rows.view_of())
+    assert b.recent_days == 3 && b.prior_days == 0
+    assert b.recent_cost_x10000 == 60000
+    let hrows: Vec<HistoryRow> = [
+        HistoryRow { timestamp_local: "2026-12-01 00:00:00", cli_version: "1", scope: "a", rate_id: "r", live: true, measured: "", quality: "complete", plan: "plus", short_used_x10000: 0, short_reset: 0, short_min: 0, week_used_x10000: 0, week_reset: 1000, week_min: 10080, has_reset_credits: true, reset_credits: 4, lifetime_fresh_in: 0, lifetime_cache_read: 0, lifetime_out: 0, lifetime_thinking: 0, lifetime_visible: 0, lifetime_total_tokens: 0, lifetime_api_usd_x10000: 0, lifetime_uncached_usd_x10000: 0, lifetime_calls: 0, lifetime_unpriced: 0, local_5h_calls: 0, has_local_5h_tokens: false, local_5h_tokens: 0, has_local_5h_cost: false, local_5h_cost_x10000: 0 },
+        HistoryRow { timestamp_local: "2026-12-01 01:00:00", cli_version: "1", scope: "a", rate_id: "r", live: true, measured: "", quality: "complete", plan: "plus", short_used_x10000: 0, short_reset: 0, short_min: 0, week_used_x10000: 0, week_reset: 1000, week_min: 10080, has_reset_credits: true, reset_credits: 6, lifetime_fresh_in: 0, lifetime_cache_read: 0, lifetime_out: 0, lifetime_thinking: 0, lifetime_visible: 0, lifetime_total_tokens: 0, lifetime_api_usd_x10000: 0, lifetime_uncached_usd_x10000: 0, lifetime_calls: 0, lifetime_unpriced: 0, local_5h_calls: 0, has_local_5h_tokens: false, local_5h_tokens: 0, has_local_5h_cost: false, local_5h_cost_x10000: 0 },
+    ]
+    assert count_reset_increases(hrows.view_of()) == 1
+}

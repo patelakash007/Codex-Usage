@@ -1,0 +1,100 @@
+namespace codex_usage
+
+fn html_escape(text: str) -> str {
+    let out = ""
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let b = text.byte(i)
+        if b == 38 { out.push("&amp;") }
+        else if b == 60 { out.push("&lt;") }
+        else if b == 62 { out.push("&gt;") }
+        else if b == 34 { out.push("&quot;") }
+        else if b == 39 { out.push("&#x27;") }
+        else {
+            let w = utf8_char_len(b)
+            let end = if i + w <= n { i + w } else { n }
+            out.push(text[i..end].clone())
+            i = end
+            continue
+        }
+        i = i + 1
+    }
+    out
+}
+
+fn glyph(key: str) -> str {
+    let d = if key == "Overview" { "M3 10 12 3 21 10V21H15V14H9V21H3Z" }
+        else if key == "Usage" { "M3 18A10 10 0 1 1 21 18M12 14 17 9M10 15A2 2 0 1 0 14 15A2 2 0 1 0 10 15" }
+        else if key == "Behaviour" { "M2 12H7L10 4 14 20 17 12H22" }
+        else if key == "Pattern" { "M4 20V13M10 20V5M16 20V9M22 20V2" }
+        else if key == "Model" { "M12 2 22 7 12 12 2 7ZM2 12 12 17 22 12M2 17 12 22 22 17" }
+        else if key == "pie" { "M10 3A9 9 0 1 0 21 14H10ZM14 2V10H22A9 9 0 0 0 14 2" }
+        else if key == "time" { "M3 12A9 9 0 1 0 21 12A9 9 0 1 0 3 12M12 7V12L16 14" }
+        else if key == "moon" { "M20 15A9 9 0 0 1 9 3A9 9 0 1 0 20 15Z" }
+        else if key == "sun" { "M8 12A4 4 0 1 0 16 12A4 4 0 1 0 8 12M12 2V4M12 20V22M2 12H4M20 12H22M5 5L6 6M18 18L19 19M5 19L6 18M18 6L19 5" }
+        else if key == "spark" { "M10 4Q11 12 19 13Q11 14 10 22Q9 14 1 13Q9 12 10 4ZM19 2V8M16 5H22" }
+        else if key == "bolt" { "M14 2 4 14H11L10 22 20 10H13Z" }
+        else { "M3 16 10 9 14 13 21 6M15 6H21V12" }
+    "<svg aria-hidden='true' width='20' height='20' viewBox='0 0 24 24'><path fill='none' stroke='currentColor' stroke-width='2' stroke-linejoin='round' stroke-linecap='round' d='${d}'/></svg>"
+}
+
+struct Card {
+    title: str
+    icon: str
+    badge: str
+}
+
+fn card(spec: Card, body: str) -> str {
+    let key = spec.icon
+    let tag = spec.badge
+    let title = spec.title
+    let tone = if key == "bolt" || key == "Usage" || key == "time" { "orange" }
+        else if key == "Model" || key == "trend" || key == "spark" { "green" } else { "purple" }
+    let badge = if tag == "" { "" } else { "<span class='badge'>${tag}</span>" }
+    "<article><div class='head'><div class='icon ${tone}'>${glyph(key)}</div><h2>${title}</h2>${badge}</div>${body}</article>"
+}
+
+fn heading(title: str, tag: str) -> str {
+    "<div class='lead'><h1>${title}</h1><span class='chip'>${tag}</span></div>"
+}
+
+fn stat(value: str, label: str) -> str {
+    "<div class='stat'><b>${value}</b><small>${label}</small></div>"
+}
+
+fn trio(a: str, b: str, c: str) -> str {
+    "<div class='three'>${a}${b}${c}</div>"
+}
+
+fn pair_hot(label: str, a: str, b: str, before: u64, after: u64, hot: bool) -> str {
+    let arrow = if a == "—" || b == "—" || a == b || before == after { "→" } else if before < after { "↑" } else { "↓" }
+    let cls = if hot { "pair hot" } else { "pair" }
+    "<div class='${cls}'><small>${label}</small><b>${a}<i>${arrow}</i>${b}</b></div>"
+}
+
+fn pair(label: str, a: str, b: str, before: u64, after: u64) -> str {
+    pair_hot(label, a, b, before, after, false)
+}
+
+fn track(pct: u64, color: str) -> str {
+    let width = if pct > 1000 { 1000 } else { pct }
+    "<div class='track'><span style='width:${fmt_x10_plain(width)}%;background:var(--${color})'></span></div>"
+}
+
+fn bar(label: str, amount: str, pct: u64, color: str) -> str {
+    "<div class='space'><div class='barlabel'><span>${label}</span><b>${amount}</b></div>${track(pct, color)}</div>"
+}
+
+fn shown(value: str, valid: bool) -> str {
+    if valid { value.clone() } else { "—" }
+}
+
+fn speed(value: u64) -> str {
+    fmt_tps_x10(value).replace(" tok/s", "")
+}
+
+fn period_days(ins: CodexInsightsBundle) -> u64 {
+    if ins.anchor_weeks.len() == 0 { return ins.lifetime.days }
+    days_between(ins.anchor_weeks[0].start_day, ins.coverage_day) + 1
+}

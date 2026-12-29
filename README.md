@@ -24,10 +24,10 @@ No flags, subcommands, or background daemons to manage.
 
 Each run invokes the native Blood binary (`blood/codex_usage`) end-to-end:
 
-1. **Scans local sessions (read-only metadata only).** Reads `~/.codex/sessions/rollout-*.jsonl` and `~/.codex/archived_sessions/rollout-*.jsonl` to collect numeric metadata: model + reasoning effort, fresh input, cache read, visible output, hidden thinking, first-word latency (TTFT), turn duration, task links, and tool action categories. Deduplicates copied events, handles post-compaction zero-delta snapshots, excludes unsafe forks, and cross-checks counts against `~/.codex/state_5.sqlite` when present. Never reads prompts, replies, or tool arguments.
+1. **Scans local sessions (read-only metadata only).** Reads `~/.codex/sessions/rollout-*.jsonl` and `~/.codex/archived_sessions/rollout-*.jsonl` to collect numeric metadata: model + reasoning effort, fresh input, cache read, visible output, hidden thinking, `AgentMessage` streaming speed, first-word latency (TTFT), turn duration, task links, tool action categories, and per-call `rate_limits`. Deduplicates copied events, handles post-compaction zero-delta snapshots, excludes unsafe forks, and cross-checks counts against `~/.codex/state_5.sqlite` when present. Never reads prompts, replies, or tool arguments.
 2. **Merges daily totals.** Updates `daily_history.csv` (and archives prior snapshots under `archive/days/`) while keeping any older higher counts intact so pruning old rollouts never erases history.
 3. **Probes live quota & plan history.** Queries `codex app-server` for live 5-hour/weekly meter readings and fetches decimal 7-day plan history via `curl` into `plan_history.csv`, `plan_breakdown.csv`, and `account_daily.csv`. Appends a reading to `history.csv` and falls back cleanly to saved CSVs when offline.
-4. **Measures plan limits.** Rebuilds `cap_history.csv` from compatible pairs in `history.csv` to estimate 5-hour and weekly API-equivalent limits—automatically skipping resets, price-schedule changes, partial scans, unpriced-model changes, and off-device/Cloud drops.
+4. **Measures plan limits.** Rebuilds `cap_history.csv` from compatible live readings in `history.csv` and continuous per-session rollout `rate_limits` progressions to estimate 5-hour and weekly API-equivalent limits—automatically skipping resets, price-schedule changes, partial scans, unpriced-model changes, and off-device/Cloud jumps (with conservative sanity floors).
 5. **Refreshes `FINDINGS.md`.** Updates the automatic summary header while keeping personal notes below `<!-- end automatic summary -->` untouched.
 6. **Renders `index.html`.** Generates a zero-JS, mobile-first HTML/CSS/SVG dashboard with light & dark mode support and no current remaining-quota balance.
 7. **Sanitizes & publishes.** Passes public files through strict column allowlists and a payment/secret blocker (fail-closed), commits only the 5 public outputs (`index.html` + `examples/{history.csv,daily_history.csv,plan_history.csv,FINDINGS.md}`) on `main`, and pushes to GitHub Pages.
@@ -76,7 +76,7 @@ See [DATA_SOURCES.md](DATA_SOURCES.md) for the full source-by-source privacy bre
 
 ## Repository Layout
 
-Native Blood (`v1.0.0`), compiled into one `android-arm64` binary. See [AGENTS.md](AGENTS.md) for the current 8-file layout and target modular folder structure (`core/`, `csv/`, `privacy/`, `scan/`, `live/`, `analyze/`, `insights/`, `store/`, `dashboard/{tabs,charts}/`, `app/`).
+Native Blood (`v1.0.0`), compiled into one `android-arm64` binary. See [AGENTS.md](AGENTS.md) for the 10-batch module map.
 
 ```text
 codex-publish               Single publish command (stages & pushes only public files)
@@ -85,21 +85,26 @@ DESIGN.md                   Five-tab dashboard design blueprint
 DATA_SOURCES.md             Plain-language guide to data sources & privacy
 rates.json                  Reference API pricing (standard + 272k long-input tiers)
 blood/
-  package.blood             Blood manifest (v1.0.0)
-  csv.blood                 RFC-4180 CSV parser, atomic I/O & formatters
-  privacy.blood             Column allowlists, blocked-term filter & fail-closed stage export
-  scanner.blood             Read-only rollout scanner, pricing, compaction & sqlite3 check
-  analyze.blood             Daily merge, summaries, 7-day bridge & 5-hour window stats
-  account.blood             Live `codex app-server` probe, `curl` plan history & cap intervals
-  insights.blood            Models, tasks, meter weeks, behavior shifts, IST peak & capacity
-  dashboard.blood           Zero-JS mobile HTML renderer
-  main.blood                Single entry point (`codex_usage`)
+  package.blood             Blood manifest (v1.0.0), 10 batches
+  core/                     Fixed-point math, formatters, IST time, exact JSON text
+  csv/                      RFC-4180 reader, decimal parser, typed tables
+  privacy/                  Blocked terms, allowlists, CSV/FINDINGS sanitizers
+  scan/                     Rollout scanner, events, pricing, sqlite check, types
+  live/                     app-server probe, plan history, JSON helpers
+  analyze/                  Summaries, trends, types
+  insights/                 Models, meter, capacity, behavior, rhythm, tasks,
+                            coverage, tools, comparison, discoveries, bundle
+  store/                    Daily merge, history append, caps, plans, findings
+  dashboard/                html, shell, page, charts/graphics,
+                            tabs/{overview,usage,behaviour,pattern,model}
+  app/                      I/O helpers and the single main entry point
 fixtures/                   Synthetic rollout test fixtures
 scripts/
   check.sh                  Full check suite (shell, privacy, forbidden files, zero-JS HTML, Blood)
 index.html                  Generated zero-JS GitHub Pages dashboard
 examples/                   Sanitized public CSVs & `FINDINGS.md`
 ```
+
 
 ---
 

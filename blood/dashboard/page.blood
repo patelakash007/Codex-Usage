@@ -1,0 +1,149 @@
+namespace codex_usage
+
+fn render_codex_dashboard(history: HistorySummary, ins: CodexInsightsBundle) -> str {
+    let labels = ["Overview", "Usage", "Behaviour", "Pattern", "Model"]
+    let css = dashboard_css(labels.len())
+    let nav = ""
+    let inputs = "<input type='checkbox' id='theme' aria-label='Dark mode'>"
+    let i: u64 = 0
+    while i < labels.len() {
+        let label = labels[i]
+        let checked = if i == 0 { " checked" } else { "" }
+        inputs.push("<input type='radio' name='tab' id='t${i}' aria-label='${label}'${checked}>")
+        nav.push("<label for='t${i}' class='n${i}'><span class='navicon'>${glyph(label)}</span>${label}</label>")
+        css.push("#t${i}:checked~.app #p${i}{display:block}#t${i}:checked~.app .n${i}{color:var(--accent);font-weight:800}#t${i}:checked~.app .n${i} .navicon{background:var(--tint)}#t${i}:focus-visible~.app .n${i}{outline:2px solid var(--accent)}")
+        i = i + 1
+    }
+
+    let body = ""
+    body.push("<section id='p0' aria-label='Overview'>${overview(ins)}</section>")
+    body.push("<section id='p1' aria-label='Usage'>${usage(ins, history)}</section>")
+    body.push("<section id='p2' aria-label='Behaviour'>${behaviour(ins, mut css)}</section>")
+    body.push("<section id='p3' aria-label='Pattern'>${pattern(ins)}</section>")
+    body.push("<section id='p4' aria-label='Model'>${model(ins, mut css)}</section>")
+
+    let head = "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Codex · Usage</title><style>${css}</style></head>"
+    let stamp = html_escape(ins.live_5h_stamp)
+    let brand = "<div class='brand'><span class='mark'>${glyph("spark")}</span>Codex</div>"
+    let theme = "<label class='theme' for='theme' aria-label='Switch theme'><span class='moon'>${glyph("moon")}</span><span class='sun'>${glyph("sun")}</span></label>"
+    "${head}<body>${inputs}<div class='app'><header>${brand}<span class='stamp'>${stamp} IST</span>${theme}</header><main>${body}</main><nav>${nav}</nav></div></body></html>"
+}
+
+test "Five tabs, live variant defaults and public dashboard boundaries" {
+    let s = HistorySummary {
+        rows: 10, days: 5, tok_max: 50000000, tok_p50: 10000000, tok_p95: 40000000,
+        latest_calls: 100, latest_life_tokens: 100000000, latest_life_usd_x10000: 500000,
+        latest_5h_tokens: 5000000, latest_5h_usd_x10000: 20000,
+        usd_5h_p50_x10000: 15000, usd_5h_p95_x10000: 30000, usd_5h_peak_x10000: 40000,
+    }
+    let p7 = PeriodSlice {
+        label: "This meter week", start_day: "2026-12-25", end_day: "2026-12-28", days: 4, calls: 120, tasks: 12,
+        fresh_in: 3000000, cache_read: 55000000, out: 2000000, thinking: 800000, visible: 1200000,
+        total_tokens: 60000000, cost_x10000: 300000, uncached_x10000: 1200000,
+        cache_saved_x10000: 900000, cache_hit_x10: 948, thinking_share_x10: 400, out_share_x10: 33,
+        avg_tokens_task: 5000000, avg_cost_task_x10000: 25000,
+    }
+    let aw: Vec<AnchorWeek> = [
+        AnchorWeek { index: 1, start_day: "2026-11-27", end_day: "2026-12-03", calls: 50, total_tokens: 40000000, cost_x10000: 200000, cache_saved_x10000: 600000, cache_hit_x10: 900, active_days: 6, is_current: false },
+        AnchorWeek { index: 2, start_day: "2026-12-04", end_day: "2026-12-10", calls: 60, total_tokens: 60000000, cost_x10000: 300000, cache_saved_x10000: 900000, cache_hit_x10: 948, active_days: 4, is_current: true },
+    ]
+    let variants: Vec<ModelStat> = [
+        ModelStat { facts: empty_facts(), name: "gpt-6.3-astra (high)",
+            calls: 60, single_task_calls: 60, tasks: 15, fresh_in: 1000000, cache_read: 9000000, out: 100000, thinking: 40000,
+            cost_x10000: 300000, unpriced: 0, cache_hit_x10: 950, thinking_share_x10: 400,
+            mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000, cost_per_1m_x10000: 3000,
+            ttft_p50_ms: 1200, tok_per_sec_x10: 650, tools_per_task_x10: 20 },
+        ModelStat { facts: empty_facts(), name: "gpt-6.3-astra (medium)",
+            calls: 50, single_task_calls: 50, tasks: 10, fresh_in: 1000000, cache_read: 9000000, out: 100000, thinking: 40000,
+            cost_x10000: 200000, unpriced: 0, cache_hit_x10: 930, thinking_share_x10: 400,
+            mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000, cost_per_1m_x10000: 3000,
+            ttft_p50_ms: 1400, tok_per_sec_x10: 600, tools_per_task_x10: 20 },
+        ModelStat { facts: empty_facts(), name: "gpt-6-luna (xhigh)",
+            calls: 10, single_task_calls: 10, tasks: 5, fresh_in: 1000000, cache_read: 9000000, out: 100000, thinking: 40000,
+            cost_x10000: 100000, unpriced: 0, cache_hit_x10: 900, thinking_share_x10: 400,
+            mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000, cost_per_1m_x10000: 3000,
+            ttft_p50_ms: 1600, tok_per_sec_x10: 550, tools_per_task_x10: 20 },
+    ]
+    let behavior: Vec<BehaviorChangeRow> = [
+        BehaviorChangeRow { prior_cost: 1000, recent_cost: 2000, model_name: "gpt-6.3-astra (high)",
+            prior_calls: 100, recent_calls: 120, matched_pct: 80,
+            think_prior: 300, think_recent: 360, adj_think_delta_x10: 200, adj_think_neg: false, think_from_zero: false,
+            ttft_prior: 1300, ttft_recent: 1200, adj_ttft_delta_x10: 80, adj_ttft_neg: true,
+            raw_out_prior: 500, raw_out_recent: 550, prompt_prior: 50000, prompt_recent: 65000,
+            wall_prior_ms: 3200, wall_recent_ms: 3000, cache_prior_x10: 940, cache_recent_x10: 950,
+            tps_prior_x10: 640, tps_recent_x10: 660, verdict: "Observed shift" },
+    ]
+    let ins = empty_codex_insights("2026-12-28", "plus")
+    ins.has_scan = true
+    ins.scan_calls = 120
+    ins.recent_7d = p7.clone()
+    ins.prior_7d = empty_period_slice("Prior 7d")
+    ins.month_mtd = p7.clone()
+    ins.prev_month = empty_period_slice("Last month")
+    ins.lifetime = p7.clone()
+    ins.live_5h_tokens = 5000000
+    ins.live_5h_stamp = "Dec 28 02:30"
+    ins.all_variant_models = variants
+    ins.meter_weeks = MeterWeekPair { has_pair: false, matched_hours: 0, current: empty_meter_cycle(), prior_full: empty_meter_cycle(), prior_matched: empty_meter_cycle(), completed: [] }
+    ins.behavior_rows = behavior
+    ins.heatmap_28d = [DayHeatCell { day: "2026-12-27", tokens: 1000000, cost_x10000: 10000, calls: 5, level: 2 }]
+    ins.active_days = 10
+    ins.longest_streak = 5
+    ins.busiest_day = "2026-12-27"
+    ins.busiest_day_usd_x10000 = 100000
+    ins.weekday_avg_usd_x10000 = 40000
+    ins.weekend_avg_usd_x10000 = 20000
+    ins.prompt_under_50k = 30
+    ins.prompt_50k_100k = 20
+    ins.prompt_100k_200k = 8
+    ins.prompt_over_200k = 2
+    ins.overall_tps_p50_x10 = 650
+    ins.compactions = 1
+    ins.total_tools = 0
+    ins.total_tool_failures = 0
+    ins.cap = PoolCapacity { pool: "codex", intervals: 10, cap_5h_p50_x10000: 300000, cap_wk_p50_x10000: 1200000,
+        cap_wk_min_x10000: 1150000, cap_wk_max_x10000: 1220000, weekly_demand_x10000: 300000, demand_pct: 25,
+        exhaustions: 0, verdict: "Comfortable at your pace", live_5h_x10000: 100000, live_5h_pct: 33,
+        anchored: true, month_mtd_x10000: 900000, month_cap_x10000: 5142857, month_pct: 18 }
+    ins.anchor_weeks = aw
+    ins.hour_12_calls = [10, 20, 5, 2, 1, 2, 3, 4, 8, 12, 15, 18]
+    ins.night_share_pct = 63
+    ins.task_insights = empty_task_insights()
+    ins.sessions = empty_session_stats()
+    ins.anomaly_days = []
+
+    let sample = ins.all_variant_models[0].clone()
+    let cap = ins.cap.clone()
+    assert weekly_fit(sample, cap, 400) == "✓ YES"
+    assert weekly_fit(sample, cap, 501) == "✕ NO"
+    let mut_m = sample.clone()
+    mut_m.tasks = 2
+    assert weekly_fit(mut_m, cap, 400) == "Est."
+
+    let html = render_codex_dashboard(s, ins)
+    assert !html.contains("<script") && !html.contains("<table") && !html.contains("<details")
+    assert !html.contains("Quota left") && !html.contains("Cache saved") && !html.contains("vs 0%")
+    assert html.contains("Lifetime tokens") && html.contains("60.0M")
+    assert html.contains("@media (prefers-reduced-motion: no-preference){@keyframes")
+    assert html.contains("class='satellite far'") && html.contains("class='satellite near'")
+    assert html.contains("animation:drawRing") && html.contains("animation:growBar")
+    assert !html.contains("infinite")
+    assert html.contains("Practically unlimited") && html.contains("Est.")
+    assert html.contains("gpt-6.3-astra (high)") && html.contains("gpt-6.3-astra (medium)")
+    assert html.contains("id='a0' selected") && html.contains("id='b1' selected") && html.contains("id='c2' selected")
+    assert html.contains("Prior 7d") && html.contains("Speed breaker")
+    assert html.contains("Memory cleanups") && !html.contains("Compactions")
+    assert html.contains("Spike days") && !html.contains("Peak outliers")
+    assert html.contains("class='pair hot'") && html.contains("Speed · matched") && html.contains("Thinking · matched")
+    assert html.contains("id='p4'") && !html.contains("id='p5'")
+    assert pair("Cap", "$119", "$119", 1189000, 1191000).contains("<i>→</i>")
+    assert pair("Cap", "$119", "$120", 1191000, 1200000).contains("<i>↑</i>")
+    assert pair_hot("Thinking", "120", "170", 120, 170, true).contains("class='pair hot'")
+    let css = ""
+    assert picker(ins.all_variant_models[0..1], 2, mut css).contains("id='empty-c' selected")
+    assert css.contains("#empty-c:checked")
+    ins.all_variant_models = []
+    ins.has_scan = false
+    let fallback = render_codex_dashboard(s, ins)
+    assert fallback.contains("No model samples") && !fallback.contains("tasks / Wk")
+}

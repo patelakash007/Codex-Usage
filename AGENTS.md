@@ -21,28 +21,19 @@ Before editing any dashboard UI or tab layout, also read `DESIGN.md`.
 
 ## Architecture (`v1.0.0`, Native Blood)
 
-### Current Layout (8 modules in `blood/`)
-1. `csv.blood` (`.Early`) — single RFC-4180 CSV reader, `HistoryData` atomic I/O, and display formatters.
-2. `privacy.blood` (`.Early`) — blocked private/payment term matcher, column allowlists (`37` / `19` / `11`), `FINDINGS.md` marker guard, and fail-closed `write_public_stage`.
-3. `scanner.blood` (`.Early`) — `Window`/`Meter`, `TokenCounts`, `ReferencePrice` (`rates.json` with 272k long-input tier), rollout event reconciliation (dedup, forks, post-compaction zero-delta snapshots), turn/tool activity timing, read-only rollout scanner, and optional `sqlite3` index check.
-4. `analyze.blood` (`.Early`) — usage summaries, daily merge, 7-day bridge, saved 5-hour distribution, reset counts, and chart windows.
-5. `account.blood` (`.Early`) — live quota (`codex app-server`), decimal plan history (`curl`), account-scope switching, and comparable cap intervals (`cap_history.csv`).
-6. `insights.blood` (`.Early`) — per-model & effort stats, single-model task costs, meter-aligned weekly comparisons, workload-adjusted behavior shifts, IST peak vs. off-peak bands, 28-day heatmap, tool reliability, and subscription capacity.
-7. `dashboard.blood` — zero-JS mobile HTML renderer (`render_mobile_dashboard`).
-8. `main.blood` — single `codex-publish` entry point.
+### Current Layout (10 batches, 50 modules in `blood/`)
+- `core/` (4) — exact fixed-point integer math, adaptive formatters, IST/local time helpers, and exact JSON text helpers.
+- `csv/` (2) — single RFC-4180 reader, exact scaled-integer decimal parser, `HistoryData` atomic I/O, and typed table parsers.
+- `privacy/` (4) — blocked payment/secret terms, public column allowlists (`37` / `19` / `11`), and fail-closed CSV/`FINDINGS.md` sanitizers.
+- `scan/` (5) — read-only rollout scanner, compaction/fork reconciliation, `AgentMessage` streaming speed, `task_complete` timing, tool categories, rollout `rate_limits`, exact `rates.json` pricing, and optional `sqlite3` cross-check.
+- `live/` (3) — `codex app-server` JSON-RPC probe, authenticated `curl` plan history, and exact plan/scope storage.
+- `analyze/` (3) — exact integer summaries, 7-day bridge, reset-credit changes, per-day buckets, and history meter.
+- `insights/` (12) — slices, models, meter weeks, capacity, 12-band behavior shifts, rhythm/heatmap, tasks, sessions, tools, single-model comparison, cache vs. lifetime average, discoveries, and bundle.
+- `store/` (5) — daily merge, history append, cap builder (history + rollout readings), plan/scope storage, and `FINDINGS.md` updater.
+- `dashboard/` (9) — `html.blood`, `shell.blood`, `charts/graphics.blood`, 5 tab files under `tabs/`, and `page.blood`.
+- `app/` (2) — I/O/clock helpers and the single `main.blood` entry point.
 
-### Target Modular Architecture (Match `Agy-usage`)
-When refactoring or expanding `blood/`, split into small, focused modules grouped into 10 batches:
-- `core/` — exact fixed-point integer math, adaptive formatters, IST/local time helpers.
-- `csv/` — single RFC-4180 CSV reader & typed table loaders (`history.csv`, `daily_history.csv`, `cap_history.csv`, `plan_history.csv`).
-- `privacy/` — blocked payment/secret terms, column allowlists, fail-closed CSV & `FINDINGS.md` sanitizers.
-- `scan/` — read-only JSONL rollout scanner, compaction/fork reconciliation, `rates.json` pricing, tool/turn activity, optional `state_5.sqlite` cross-check.
-- `live/` — `codex app-server` JSON-RPC probe, `curl` decimal plan history, quota snapshot parsing.
-- `analyze/` — exact integer CSV summaries, rolling 7d bridges, chart windows, 5h distributions.
-- `insights/` — slices, models, meter weeks, behavior shifts, rhythm, capacity, 3-way variant comparison (Cache TTL + weekly-only Practically Unlimited), tools, tasks, coverage, discoveries (cache vs. lifetime average, cache-after-breaks, cap watch), and bundle.
-- `store/` — daily merge, history append, cap builder, plan history/scope storage, `FINDINGS.md` updater.
-- `dashboard/` — `html.blood`, `shell.blood`, `page.blood`, `charts/graphics.blood`, and 5 modular tab files under `tabs/` (`overview.blood`, `usage.blood`, `behaviour.blood`, `pattern.blood`, `model.blood`).
-- `app/` — I/O helpers & single `main.blood` entry point.
+`blood/package.blood` wires the 10 batches. `blood/codex_usage` is the only compiled binary.
 
 ### Intentionally Excluded
 - No JavaScript (`<script>` is forbidden in `index.html`) and no `<table>` layouts.
@@ -54,18 +45,18 @@ When refactoring or expanding `blood/`, split into small, focused modules groupe
 
 ## Where to Edit
 
-| Task | Current File(s) *(Target Modular Path)* |
+| Task | File(s) |
 |---|---|
-| Update Codex API prices or add models | `rates.json` and `blood/scanner.blood` *(`blood/scan/`)* |
-| Fix rollout parsing, compaction, forks, or tool categories | `blood/scanner.blood` *(`blood/scan/`)* |
-| Change number, dollar, percentage, or duration formatting | `blood/csv.blood` *(`blood/core/format.blood`)* |
-| Parse a new CSV column or fix CSV parsing | `blood/csv.blood` *(`blood/csv/`)* |
-| Fix live `codex app-server`, `curl` plan history, or `cap_history.csv` | `blood/account.blood` *(`blood/live/` & `blood/store/caps.blood`)* |
-| Change daily merge, 7d bridge, or 5h stats | `blood/analyze.blood` *(`blood/analyze/` & `blood/store/`)* |
-| Change model comparison, Cache TTL, Practically Unlimited, behavior, or patterns | `blood/insights.blood` *(`blood/insights/`)* |
-| Change dashboard tabs, SVG charts, or light/dark theme | `blood/dashboard.blood` *(`blood/dashboard/tabs/`, `charts/`, `shell.blood`)* (follow `DESIGN.md`) |
-| Change `FINDINGS.md` quick status | `blood/main.blood` *(`blood/store/findings.blood`)* |
-| Change what may be published publicly | `blood/privacy.blood` *(`blood/privacy/`)* (keep `scripts/check.sh` in sync) |
+| Update Codex API prices or add models | `rates.json` and `blood/scan/rates.blood` |
+| Fix rollout parsing, compaction, forks, or tool categories | `blood/scan/{rollout,events}.blood` |
+| Change number, dollar, percentage, or duration formatting | `blood/core/format.blood` |
+| Parse a new CSV column or fix CSV parsing | `blood/csv/{reader,tables}.blood` |
+| Fix live `codex app-server`, `curl` plan history, or `cap_history.csv` | `blood/live/{probe,plan}.blood` and `blood/store/caps.blood` |
+| Change daily merge, 7d bridge, or 5h stats | `blood/analyze/{summaries,trends}.blood` and `blood/store/{daily,history}.blood` |
+| Change model comparison, Cache TTL, Practically Unlimited, behavior, or patterns | `blood/insights/` |
+| Change dashboard tabs, SVG charts, or light/dark theme | `blood/dashboard/{tabs/,charts/,shell.blood}` (follow `DESIGN.md`) |
+| Change `FINDINGS.md` quick status | `blood/store/findings.blood` |
+| Change what may be published publicly | `blood/privacy/` (keep `scripts/check.sh` in sync) |
 
 ---
 

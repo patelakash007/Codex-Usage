@@ -1,0 +1,318 @@
+namespace codex_usage
+
+// 12-band (4 input-size strata x 3 IST traffic bands) matched behaviour shifts:
+// Thinking per call, Speed per AgentMessage, TTFT per task_complete.
+
+fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed], turns: [CodexTurnTiming], prior_start: str, recent_start: str, end_day: str) -> Vec<BehaviorChangeRow> {
+    let variants = Vec.new<str>()
+    let seen = std.Set.new<str>()
+    let i: u64 = 0
+    while i < calls.len() {
+        let c = calls[i]
+        if c.day_local >= prior_start && c.day_local <= end_day {
+            if seen.insert(c.variant_label.clone()) { variants.push(c.variant_label.clone()) }
+        }
+        i = i + 1
+    }
+
+    let rows = Vec.new<BehaviorChangeRow>()
+    let vi: u64 = 0
+    while vi < variants.len() {
+        let label = variants[vi].clone()
+        let p_cost: u64 = 0
+        let r_cost: u64 = 0
+        let p_th = Vec.new<u64>()
+        let r_th = Vec.new<u64>()
+        let p_out = Vec.new<u64>()
+        let r_out = Vec.new<u64>()
+        let p_prompt = Vec.new<u64>()
+        let r_prompt = Vec.new<u64>()
+        let p_wall = Vec.new<u64>()
+        let r_wall = Vec.new<u64>()
+        let p_tps = Vec.new<u64>()
+        let r_tps = Vec.new<u64>()
+        let p_ttft = Vec.new<u64>()
+        let r_ttft = Vec.new<u64>()
+        let p_fresh: u64 = 0
+        let p_cache: u64 = 0
+        let r_fresh: u64 = 0
+        let r_cache: u64 = 0
+
+        let p_s_th = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
+        let r_s_th = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
+        let p_s_tt = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
+        let r_s_tt = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
+        let p_s_speed = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
+        let r_s_speed = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
+
+        let ci: u64 = 0
+        while ci < calls.len() {
+            let c = calls[ci]
+            if c.variant_label == label && c.day_local >= prior_start && c.day_local <= end_day {
+                let st = prompt_stratum(c.fresh_in + c.cache_read) + 4 * traffic_band(c.hour_local)
+                if c.day_local < recent_start {
+                    p_th.push(c.thinking)
+                    p_s_th[st].push(c.thinking)
+                    p_out.push(c.out)
+                    p_cost = p_cost + c.cost_micro
+                    p_prompt.push(c.fresh_in + c.cache_read)
+                    p_fresh = p_fresh + c.fresh_in
+                    p_cache = p_cache + c.cache_read
+                } else {
+                    r_th.push(c.thinking)
+                    r_s_th[st].push(c.thinking)
+                    r_out.push(c.out)
+                    r_cost = r_cost + c.cost_micro
+                    r_prompt.push(c.fresh_in + c.cache_read)
+                    r_fresh = r_fresh + c.fresh_in
+                    r_cache = r_cache + c.cache_read
+                }
+            }
+            ci = ci + 1
+        }
+
+        let mi: u64 = 0
+        while mi < messages.len() {
+            let m = messages[mi]
+            if m.variant_label == label && m.day_local >= prior_start && m.day_local <= end_day {
+                let st = prompt_stratum(m.input_tokens) + 4 * traffic_band(m.hour_local)
+                let tps = call_tps_x10(m.content_tokens, m.gen_ms)
+                if tps > 0 {
+                    if m.day_local < recent_start {
+                        p_tps.push(tps)
+                        p_s_speed[st].push(tps)
+                    } else {
+                        r_tps.push(tps)
+                        r_s_speed[st].push(tps)
+                    }
+                }
+            }
+            mi = mi + 1
+        }
+
+        let ti: u64 = 0
+        while ti < turns.len() {
+            let t = turns[ti]
+            if t.variant_label == label && t.day_local >= prior_start && t.day_local <= end_day && !t.aborted {
+                let st = prompt_stratum(t.input_tokens) + 4 * traffic_band(t.hour_local)
+                if t.day_local < recent_start {
+                    if t.ttft_ms > 0 {
+                        p_ttft.push(t.ttft_ms)
+                        p_s_tt[st].push(t.ttft_ms)
+                    }
+                    if t.wall_ms > 0 { p_wall.push(t.wall_ms) }
+                } else {
+                    if t.ttft_ms > 0 {
+                        r_ttft.push(t.ttft_ms)
+                        r_s_tt[st].push(t.ttft_ms)
+                    }
+                    if t.wall_ms > 0 { r_wall.push(t.wall_ms) }
+                }
+            }
+            ti = ti + 1
+        }
+
+        let pc = p_prompt.len()
+        let rc = r_prompt.len()
+        if pc + rc > 0 {
+            let raw_th_p = median_u64(p_th)
+            let raw_th_r = median_u64(r_th)
+            let raw_tt_p = median_u64(p_ttft)
+            let raw_tt_r = median_u64(r_ttft)
+            let raw_out_p = median_u64(p_out)
+            let raw_out_r = median_u64(r_out)
+
+            let w_sum: u64 = 0
+            let th_p_w: u64 = 0
+            let th_r_w: u64 = 0
+            let tt_w_sum: u64 = 0
+            let tt_p_w: u64 = 0
+            let tt_r_w: u64 = 0
+            let speed_w: u64 = 0
+            let speed_p: u64 = 0
+            let speed_r: u64 = 0
+            let matched_p: u64 = 0
+            let matched_r: u64 = 0
+            let use_think = p_th.len() > 0 || r_th.len() > 0
+            let s: u64 = 0
+            while s < 12 {
+                let pn = p_s_th[s].len()
+                let rn = r_s_th[s].len()
+                if pn >= 3 && rn >= 3 {
+                    let w = if pn < rn { pn } else { rn }
+                    w_sum = w_sum + w
+                    th_p_w = th_p_w + median_u64(p_s_th[s].clone()) * w
+                    th_r_w = th_r_w + median_u64(r_s_th[s].clone()) * w
+                }
+                let tpn = p_s_tt[s].len()
+                let trn = r_s_tt[s].len()
+                if tpn >= 3 && trn >= 3 {
+                    let tw = if tpn < trn { tpn } else { trn }
+                    tt_w_sum = tt_w_sum + tw
+                    tt_p_w = tt_p_w + median_u64(p_s_tt[s].clone()) * tw
+                    tt_r_w = tt_r_w + median_u64(r_s_tt[s].clone()) * tw
+                }
+                let sp = p_s_speed[s].len()
+                let sr = r_s_speed[s].len()
+                if sp >= 3 && sr >= 3 {
+                    let w = if sp < sr { sp } else { sr }
+                    speed_w = speed_w + w
+                    speed_p = speed_p + median_u64(p_s_speed[s].clone()) * w
+                    speed_r = speed_r + median_u64(r_s_speed[s].clone()) * w
+                    if tpn >= 3 && trn >= 3 && (!use_think || (pn >= 3 && rn >= 3)) {
+                        matched_p = matched_p + (if use_think { pn } else { tpn })
+                        matched_r = matched_r + (if use_think { rn } else { trn })
+                    }
+                }
+                s = s + 1
+            }
+
+            let matched_pct = rounded_mean((matched_p + matched_r) * 100, pc + rc)
+            let speed_diff = if speed_r > speed_p { speed_r - speed_p } else { speed_p - speed_r }
+            let speed_shift = pct_x10_ratio(speed_diff, speed_p) >= 200
+            let think_from_zero = use_think && th_p_w == 0 && th_r_w > 0
+            let adj_th_neg = th_r_w < th_p_w
+            let adj_th_diff = if adj_th_neg { th_p_w - th_r_w } else { th_r_w - th_p_w }
+            let adj_th_pct = if th_p_w > 0 { (adj_th_diff * 1000 + th_p_w / 2) / th_p_w } else { 0 }
+            let adj_tt_neg = tt_r_w < tt_p_w
+            let adj_tt_diff = if adj_tt_neg { tt_p_w - tt_r_w } else { tt_r_w - tt_p_w }
+            let adj_tt_pct = if tt_p_w > 0 { (adj_tt_diff * 1000 + tt_p_w / 2) / tt_p_w } else { 0 }
+            let raw_th_diff = if raw_th_r > raw_th_p { raw_th_r - raw_th_p } else { raw_th_p - raw_th_r }
+            let raw_th_pct = if raw_th_p > 0 { (raw_th_diff * 1000 + raw_th_p / 2) / raw_th_p } else { 0 }
+
+            let verdict = if pc < 8 || rc < 8 || (use_think && w_sum < 6) || tt_w_sum < 6 || speed_w < 6 || matched_pct < 50 {
+                "Limited match"
+            } else if speed_shift || (use_think && adj_th_pct >= 200) || adj_tt_pct >= 200 || (think_from_zero && raw_th_r >= 50) {
+                "Observed shift"
+            } else if use_think && raw_th_pct >= 250 && adj_th_pct < 150 {
+                "Workload mix shift"
+            } else {
+                "Steady"
+            }
+
+            rows.push(BehaviorChangeRow {
+                model_name: label,
+                prior_cost: micro_to_x10000(p_cost),
+                recent_cost: micro_to_x10000(r_cost),
+                prior_calls: pc,
+                recent_calls: rc,
+                matched_pct: matched_pct,
+                think_prior: if w_sum > 0 { rounded_mean(th_p_w, w_sum) } else { raw_th_p },
+                think_recent: if w_sum > 0 { rounded_mean(th_r_w, w_sum) } else { raw_th_r },
+                adj_think_delta_x10: adj_th_pct,
+                adj_think_neg: adj_th_neg,
+                think_from_zero: think_from_zero,
+                ttft_prior: if tt_w_sum > 0 { rounded_mean(tt_p_w, tt_w_sum) } else { raw_tt_p },
+                ttft_recent: if tt_w_sum > 0 { rounded_mean(tt_r_w, tt_w_sum) } else { raw_tt_r },
+                adj_ttft_delta_x10: adj_tt_pct,
+                adj_ttft_neg: adj_tt_neg,
+                raw_out_prior: raw_out_p,
+                raw_out_recent: raw_out_r,
+                prompt_prior: median_u64(p_prompt),
+                prompt_recent: median_u64(r_prompt),
+                wall_prior_ms: median_u64(p_wall),
+                wall_recent_ms: median_u64(r_wall),
+                cache_prior_x10: cache_hit_pct_x10(p_fresh, p_cache),
+                cache_recent_x10: cache_hit_pct_x10(r_fresh, r_cache),
+                tps_prior_x10: if speed_w > 0 { rounded_mean(speed_p, speed_w) } else { median_u64(p_tps) },
+                tps_recent_x10: if speed_w > 0 { rounded_mean(speed_r, speed_w) } else { median_u64(r_tps) },
+                verdict: verdict,
+            })
+        }
+        vi = vi + 1
+    }
+    rows
+}
+
+fn build_peak_bands(calls: [CodexCallSample], messages: [CodexMessageSpeed], turns: [CodexTurnTiming]) -> Vec<PeakBandStat> {
+    let ttfts = [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()]
+    let tps_v = [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()]
+    let thinks = [Vec.new<u64>(), Vec.new<u64>(), Vec.new<u64>()]
+    let counts = [0u64, 0u64, 0u64]
+
+    let i: u64 = 0
+    while i < calls.len() {
+        let c = calls[i]
+        let b = traffic_band(c.hour_local)
+        counts[b] = counts[b] + 1
+        thinks[b].push(c.thinking)
+        i = i + 1
+    }
+    let mi: u64 = 0
+    while mi < messages.len() {
+        let m = messages[mi]
+        let b = traffic_band(m.hour_local)
+        let tps = call_tps_x10(m.content_tokens, m.gen_ms)
+        if tps > 0 { tps_v[b].push(tps) }
+        mi = mi + 1
+    }
+    let ti: u64 = 0
+    while ti < turns.len() {
+        let t = turns[ti]
+        if !t.aborted && t.ttft_ms > 0 {
+            let b = traffic_band(t.hour_local)
+            ttfts[b].push(t.ttft_ms)
+        }
+        ti = ti + 1
+    }
+
+    let out = Vec.new<PeakBandStat>()
+    let labels = ["US Peak (Eve–Late)", "India Daytime", "Off-Peak (Early AM)"]
+    let descs = ["18:00–03:59 IST", "09:00–17:59 IST", "04:00–08:59 IST"]
+    let k: u64 = 0
+    while k < 3 {
+        out.push(PeakBandStat {
+            label: labels[k].clone(),
+            hours_desc: descs[k].clone(),
+            calls: counts[k],
+            ttft_p50_ms: median_u64(ttfts[k].clone()),
+            tps_p50_x10: median_u64(tps_v[k].clone()),
+            think_p50: median_u64(thinks[k].clone()),
+        })
+        k = k + 1
+    }
+    out
+}
+
+test "behaviour shift separates matched steady from a real TTFT change" {
+    let calls = Vec.new<CodexCallSample>()
+    let messages = Vec.new<CodexMessageSpeed>()
+    let turns = Vec.new<CodexTurnTiming>()
+    let k: u64 = 0
+    while k < 10 {
+        calls.push(CodexCallSample {
+            session_number: 1, chat_number: 1, task_id: k + 1, ts_sec: 1000 + k, day_local: "2026-12-18", hour_local: 14,
+            model: "m", effort: "high", variant_label: "m · high",
+            fresh_in: 10000, cache_read: 5000, out: 300, thinking: 100, visible: 200, total: 15300,
+            cache_writes: 0, known_price: true, cost_micro: 35000, uncached_micro: 49500,
+            rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+        })
+        calls.push(CodexCallSample {
+            session_number: 1, chat_number: 1, task_id: 100 + k, ts_sec: 2000 + k, day_local: "2026-12-25", hour_local: 14,
+            model: "m", effort: "high", variant_label: "m · high",
+            fresh_in: 10000, cache_read: 5000, out: 305, thinking: 105, visible: 200, total: 15305,
+            cache_writes: 0, known_price: true, cost_micro: 35000, uncached_micro: 49500,
+            rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+        })
+        messages.push(CodexMessageSpeed { ts_sec: 1000 + k, day_local: "2026-12-18", hour_local: 14, variant_label: "m · high", turn_number: k + 1, content_tokens: 300, gen_ms: 2000, input_tokens: 15000 })
+        messages.push(CodexMessageSpeed { ts_sec: 2000 + k, day_local: "2026-12-25", hour_local: 14, variant_label: "m · high", turn_number: 100 + k, content_tokens: 300, gen_ms: 2000, input_tokens: 15000 })
+        turns.push(CodexTurnTiming { ts_sec: 1000 + k, day_local: "2026-12-18", hour_local: 14, variant_label: "m · high", turn_number: k + 1, ttft_ms: 1200, wall_ms: 3000, aborted: false, has_error: false, input_tokens: 15000 })
+        turns.push(CodexTurnTiming { ts_sec: 2000 + k, day_local: "2026-12-25", hour_local: 14, variant_label: "m · high", turn_number: 100 + k, ttft_ms: 1200, wall_ms: 3000, aborted: false, has_error: false, input_tokens: 15000 })
+        k = k + 1
+    }
+    let rows = build_behavior_changes(calls.view_of(), messages.view_of(), turns.view_of(), "2026-12-15", "2026-12-22", "2026-12-28")
+    assert rows.len() == 1
+    assert rows[0].verdict == "Steady"
+    assert rows[0].matched_pct == 100
+    // Change only recent TTFT.
+    let t2 = Vec.new<CodexTurnTiming>()
+    let ti: u64 = 0
+    while ti < turns.len() {
+        let mut_t = turns[ti].clone()
+        if mut_t.day_local >= "2026-12-22" { mut_t.ttft_ms = 2400 }
+        t2.push(mut_t)
+        ti = ti + 1
+    }
+    let shifted = build_behavior_changes(calls.view_of(), messages.view_of(), t2.view_of(), "2026-12-15", "2026-12-22", "2026-12-28")
+    assert shifted[0].verdict == "Observed shift"
+}

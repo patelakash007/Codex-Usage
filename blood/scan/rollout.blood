@@ -1,0 +1,419 @@
+namespace codex_usage
+
+// Read-only recursive scanner for ~/.codex/sessions and archived_sessions.
+// Deduplicates copied events, respects fork ordinals, links turns, and captures
+// per-call rate limits. Prompts, replies, tool arguments, and raw IDs stay in memory.
+
+struct SessionHeader {
+    id: str
+    supported: bool
+    source: str
+    parent: str
+    forked: bool
+    boundary: Option<u64>
+}
+
+fn session_header(c: std.json.Cursor) -> SessionHeader fails { std.json.Bad } {
+    let payload = c.field("payload")?
+    let id = payload.field("id")?.as_str()?
+    let origin = optional_text(payload, "originator")
+    let parent = optional_text(payload, "parent_thread_id")
+    let thread_source = optional_text(payload, "thread_source")
+    let source = payload.get_field("source")?
+    let source_name = match source {
+        .Some(s) => (try s.as_str()).ok() ?? "",
+        .None => "",
+    }
+    let subagent = match source {
+        .Some(s) => ((try s.get_field("subagent")).ok() ?? .None).is_some(),
+        .None => false,
+    }
+    let label = if parent != "" || thread_source == "subagent" || subagent { "Subagent / review" }
+        else if origin == "codex-tui" { "Terminal" }
+        else if origin == "codex_exec" { "Scripted CLI" }
+        else if origin == "codex_rc_termux" { "Termux Remote Control" }
+        else if source_name == "cli" { "Terminal" }
+        else if source_name == "exec" { "Scripted CLI" }
+        else { "" }
+    let supported = label != ""
+    let forked = optional_text(payload, "forked_from_id") != ""
+    let boundary = (try payload.opt_u64("subagent_history_start_ordinal")).ok() ?? .None
+    SessionHeader { id, supported, source: label, parent, forked, boundary }
+}
+
+fn turn_key(session: str, id: str) -> str {
+    "${session.len()}:${session}${id}"
+}
+
+fn turn_number(mut turns: Map<str, u64>, session: str, id: str) -> u64 {
+    if session == "" || id == "" { return 0 }
+    let key = turn_key(session, id)
+    let found = turns.lookup(key) ?? 0
+    if found != 0 { return found }
+    let number = turns.len() + 1
+    turns.insert(key, number)
+    number
+}
+
+fn event_key(id: str, t: TokenCounts) -> str {
+    "${id}:${t.input}:${t.cached}:${t.output}:${t.reasoning}:${t.total}"
+}
+
+fn scan_home(home: str, mut scan: CodexScanData) needs { std.sys.Fs, std.sys.Clock } {
+    let roots: Vec<str> = ["${home}/sessions", "${home}/archived_sessions"]
+    let ri: u64 = 0
+    while ri < roots.len() {
+        let root = roots[ri]
+        let exists = (try std.sys.Fs.exists(root)).ok() ?? false
+        if exists {
+            let todo = Vec.new<str>()
+            let paths = Vec.new<str>()
+            todo.push(root.clone())
+            while todo.len() > 0 {
+                let directory = (try todo.pop()).ok() ?? ""
+                let entries: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(directory)
+                match entries {
+                    .Some(list) => {
+                        let j: u64 = 0
+                        while j < list.len() {
+                            let entry = list[j]
+                            let path = "${directory}/${entry.name}"
+                            if entry.kind == .Dir {
+                                todo.push(path)
+                            } else if (entry.kind == .File || entry.kind == .Symlink)
+                                && entry.name.starts_with("rollout-") && entry.name.ends_with(".jsonl") {
+                                paths.push(path)
+                            }
+                            j = j + 1
+                        }
+                    }
+                    .None => scan.unreadable_files = scan.unreadable_files + 1,
+                }
+            }
+            paths.sort()
+            let j: u64 = 0
+            while j < paths.len() {
+                let data: Option<str> = try std.sys.Fs.read_text(paths[j])
+                match data {
+                    .Some(text) => {
+                        scan.files_scanned = scan.files_scanned + 1
+                        scan_rollout(text, mut scan)
+                    }
+                    .None => scan.unreadable_files = scan.unreadable_files + 1,
+                }
+                j = j + 1
+            }
+        }
+        ri = ri + 1
+    }
+}
+
+fn link_requests(mut scan: CodexScanData) {
+    let i: u64 = 0
+    while i < scan.links.len() {
+        let link = scan.links[i].clone()
+        let owner = link.session.clone()
+        let hops: u64 = 0
+        while hops < 64 {
+            let .Some(parent) = scan.parents.lookup(owner) else { break }
+            if parent == owner { break }
+            owner = parent
+            hops = hops + 1
+        }
+        if hops < 64 {
+            let root = scan.turn_ids.lookup(turn_key(owner, link.root_turn)) ?? 0
+            let chat = scan.session_numbers.lookup(owner) ?? 0
+            let c = scan.calls[i].clone()
+            c.chat_number = chat
+            c.task_id = root
+            c.user_linked = root != 0 && scan.users.contains(root)
+            c.complete = link.turn_number != 0 && scan.completed.contains(link.turn_number)
+                && !scan.aborted.contains(link.turn_number)
+            scan.calls[i] = c
+        }
+        i = i + 1
+    }
+}
+
+fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
+    let session = ""
+    let source = ""
+    let model = "unknown"
+    let effort = "unspecified"
+    let active_turn = ""
+    let active_root = ""
+    let accepted = false
+    let session_index: u64 = 0
+    let forked = false
+    let boundary: Option<u64> = .None
+    let previous = zero_tokens()
+    let i: u64 = 0
+    while i < data.len() {
+        let end = (try data.find_from("\n", i)).ok() ?? data.len()
+        let line = data[i..end]
+        i = if end == data.len() { end } else { end + 1 }
+        if line.len() == 0 { continue }
+        if !line.contains("\"session_meta\"") && !line.contains("\"turn_context\"")
+            && !line.contains("\"token_count\"") && !line.contains("\"task_complete\"")
+            && !line.contains("\"task_aborted\"") && !line.contains("\"turn_aborted\"")
+            && !line.contains("\"item_completed\"") && !line.contains("\"user_message\"")
+            && !line.contains("\"response_item\"") && !line.contains("\"task_started\"") { continue }
+        let bytes = std.bytes.of_str(line)
+        if (try std.json.Doc.parse_bytes(bytes.view_of())).is_err() {
+            scan.invalid_events = scan.invalid_events + 1
+            continue
+        }
+        let root = std.json.Cursor.new(bytes.view_of())
+        let kind = (try root.str_or("type", "")).ok() ?? ""
+        if kind == "session_meta" {
+            if forked { continue }
+            let header = (try session_header(root)).ok()
+            match header {
+                .Some(h) => {
+                    session = h.id.clone()
+                    source = h.source.clone()
+                    if h.parent != "" { scan.parents.insert(session.clone(), h.parent.clone()) }
+                    active_turn = ""
+                    active_root = ""
+                    accepted = h.supported
+                    forked = h.forked
+                    boundary = h.boundary
+                    if (forked || !accepted) && scan.excluded.insert(session.clone()) {
+                        scan.excluded_sessions = scan.excluded_sessions + 1
+                    }
+                    if forked && boundary.is_none() {
+                        scan.rejected_forks = scan.rejected_forks + 1
+                        return
+                    }
+                    if !accepted { return }
+                    session_index = scan.session_numbers.lookup(session) ?? 0
+                    if session_index == 0 {
+                        session_index = scan.session_numbers.len() + 1
+                        scan.session_numbers.insert(session.clone(), session_index)
+                        scan.session_totals.insert(session.clone(), 0)
+                        scan.supported_sessions = scan.supported_sessions + 1
+                    }
+                }
+                .None => {
+                    scan.invalid_events = scan.invalid_events + 1
+                    return
+                }
+            }
+            continue
+        }
+        if !accepted || session == "" { continue }
+        if forked {
+            let ord = (try root.opt_u64("ordinal")).ok() ?? .None
+            match (boundary, ord) {
+                (.Some(start), .Some(current)) => if current < start { continue },
+                _ => continue,
+            }
+        }
+        if kind == "turn_context" {
+            if (try root.field("payload")).ok() is .Some(p) {
+                let name = optional_text(p, "model")
+                let level = optional_text(p, "effort")
+                model = if name == "" { "unknown" } else { name }
+                effort = if level == "" { "unspecified" } else { level }
+                let id = optional_text(p, "turn_id")
+                if id != "" {
+                    active_turn = id
+                    let linked_root = optional_text(p, "root_turn_id")
+                    if linked_root != "" { active_root = linked_root }
+                    else if active_root == "" || source != "Subagent / review" { active_root = active_turn.clone() }
+                }
+            } else {
+                scan.invalid_events = scan.invalid_events + 1
+            }
+            continue
+        }
+        if kind == "response_item" {
+            if (try root.field("payload")).ok() is .Some(p) {
+                if optional_text(p, "type") == "message" && optional_text(p, "role") == "user" {
+                    let id = optional_text(p, "turn_id")
+                    if id == "" && (try root.field("metadata")).ok() is .Some(meta) {
+                        id = optional_text(meta, "turn_id")
+                    }
+                    let key = turn_number(mut scan.turn_ids, session, if id == "" { active_turn.clone() } else { id })
+                    if key != 0 { scan.users.insert(key) }
+                }
+            }
+            continue
+        }
+        if kind != "event_msg" { continue }
+        let payload = (try root.field("payload")).ok()
+        if payload is .Some(p) {
+            let event_kind = optional_text(p, "type")
+            let turn = optional_text(p, "turn_id")
+            let stamp = optional_text(root, "timestamp")
+            let variant = "${model} (${effort})"
+
+            if event_kind == "task_started" {
+                active_turn = turn.clone()
+                active_root = optional_text(p, "root_turn_id")
+                if active_root == "" { active_root = active_turn.clone() }
+            } else if event_kind == "user_message" {
+                let number = turn_number(mut scan.turn_ids, session, if turn == "" { active_turn.clone() } else { turn.clone() })
+                if number != 0 { scan.users.insert(number) }
+            } else if event_kind == "task_complete" || event_kind == "task_aborted" || event_kind == "turn_aborted" {
+                let effective = if turn == "" { active_turn.clone() } else { turn.clone() }
+                let number = turn_number(mut scan.turn_ids, session, effective)
+                if number != 0 && event_kind == "task_complete" { scan.completed.insert(number) }
+                if number != 0 && event_kind != "task_complete" { scan.aborted.insert(number) }
+                let identity = if (try p.field("item")).ok() is .Some(item) { optional_text(item, "id") } else { "" }
+                let key = "${session}:${event_kind}:${stamp}:${turn}:${identity}"
+                if scan.seen_activity.insert(key) {
+                    let wall = turn_wall_ms(p) ?? 0
+                    let ttft = if event_kind == "task_complete" { turn_ttft_ms(p, wall) } else { 0 }
+                    let (ts_sec, day, hour) = event_time(stamp)
+                    scan.turns.push(CodexTurnTiming {
+                        ts_sec, day_local: day, hour_local: hour, variant_label: variant.clone(),
+                        turn_number: number, ttft_ms: ttft, wall_ms: wall,
+                        aborted: event_kind != "task_complete",
+                        has_error: turn_has_error(p),
+                        input_tokens: scan.turn_max_input.lookup(number) ?? 0,
+                    })
+                }
+                if turn == "" || active_turn == turn { active_turn = ""; active_root = "" }
+            } else if event_kind == "item_completed" {
+                if (try p.field("item")).ok() is .Some(item) {
+                    let item_type = optional_text(item, "type")
+                    let identity = optional_text(item, "id")
+                    let key = "${session}:${event_kind}:${stamp}:${turn}:${identity}:${item_type}"
+                    if scan.seen_activity.insert(key) {
+                        let effective = if turn == "" { active_turn.clone() } else { turn.clone() }
+                        let number = turn_number(mut scan.turn_ids, session, effective)
+                        let (ts_sec, day, hour) = event_time(stamp)
+                        if item_type == "AgentMessage" {
+                            let content_tokens = json_opt_u64(p, "content_token_count") ?? 0
+                            let gen_ms = agent_gen_ms(p) ?? 0
+                            if content_tokens > 0 && gen_ms > 0 {
+                                scan.messages.push(CodexMessageSpeed {
+                                    ts_sec, day_local: day, hour_local: hour, variant_label: variant.clone(),
+                                    turn_number: number, content_tokens, gen_ms,
+                                    input_tokens: scan.turn_max_input.lookup(number) ?? 0,
+                                })
+                            }
+                        } else if item_type == "ContextCompaction" {
+                            scan.compactions = scan.compactions + 1
+                        } else {
+                            let category = tool_category(item_type)
+                            if category != "" {
+                                let dur = tool_duration_ms(p)
+                                scan.tools.push(CodexToolSample {
+                                    ts_sec, day_local: day, turn_number: number,
+                                    variant_label: variant.clone(), category,
+                                    duration_ms: dur ?? 0, has_duration: dur.is_some(),
+                                    failed: tool_failed(item),
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let is_count = match payload {
+            .Some(p) => ((try p.str_or("type", "")).ok() ?? "") == "token_count",
+            .None => false,
+        }
+        if !is_count { continue }
+        match parse_usage_event(bytes.view_of()) {
+            .Some(event) => {
+                let first_fork = forked && same_tokens(previous, zero_tokens())
+                let result = reconcile_usage(event, previous, first_fork)
+                previous = event.cumulative
+                if result.duplicate || result.tokens.total == 0 { continue }
+                if result.mismatch { scan.mismatches = scan.mismatches + 1 }
+                let key = event_key(session, event.cumulative)
+                if scan.seen.contains(key) { continue }
+                scan.seen.insert(key)
+                let t = result.tokens
+                let timestamp = optional_text(root, "timestamp")
+                let (ts_sec, day, hour) = event_time(timestamp)
+                let current = turn_number(mut scan.turn_ids, session, active_turn)
+                let call_index = scan.calls.len()
+                scan.calls.push(CodexCallSample {
+                    session_number: session_index,
+                    chat_number: 0,
+                    task_id: 0,
+                    ts_sec: ts_sec,
+                    day_local: day,
+                    hour_local: hour,
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    variant_label: "${model} (${effort})",
+                    fresh_in: t.input - t.cached,
+                    cache_read: t.cached,
+                    out: t.output,
+                    thinking: t.reasoning,
+                    visible: t.output - t.reasoning,
+                    total: t.total,
+                    cache_writes: event.cache_writes,
+                    known_price: false,
+                    cost_micro: 0,
+                    uncached_micro: 0,
+                    rate_fresh_x10000: 0,
+                    rate_cache_x10000: 0,
+                    complete: false,
+                    user_linked: false,
+                })
+                let session_total = scan.session_totals.lookup(session) ?? 0
+                scan.session_totals.insert(session.clone(), session_total + t.total)
+                if current != 0 {
+                    let prev_in = scan.turn_max_input.lookup(current) ?? 0
+                    if t.input > prev_in { scan.turn_max_input.insert(current, t.input) }
+                }
+                scan.links.push(EventLink { session: session.clone(), turn_number: current, root_turn: active_root.clone() })
+                if find_json_key_object(line, "rate_limits") is .Some(rl_obj) {
+                    let reading = parse_meter_text(rl_obj)
+                    if reading.short.is_some() || reading.week.is_some() {
+                        let short = reading.short ?? Window { used_x1e8: 0, reset: 0, minutes: 300 }
+                        let week = reading.week ?? Window { used_x1e8: 0, reset: 0, minutes: 10080 }
+                        scan.quota_readings.push(RolloutQuotaReading {
+                            call_index: call_index,
+                            ts_sec: ts_sec,
+                            session_number: session_index,
+                            plan: reading.plan.clone(),
+                            short_used_x1e8: short.used_x1e8,
+                            short_reset: short.reset,
+                            week_used_x1e8: week.used_x1e8,
+                            week_reset: week.reset,
+                        })
+                        if ts_sec.to_i64() >= scan.meter_timestamp {
+                            let saved = parse_meter_text(rl_obj)
+                            saved.measured = timestamp.clone()
+                            scan.saved_meter = saved
+                            scan.meter_timestamp = ts_sec.to_i64()
+                        }
+                    }
+                }
+            }
+            .None => scan.invalid_events = scan.invalid_events + 1,
+        }
+    }
+}
+
+test "rollout scanner skips inherited fork history, duplicates, and links requests" {
+    provide { std.sys.Clock.Fixed } {
+        let header = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"child\",\"originator\":\"codex_exec\",\"forked_from_id\":\"parent\",\"subagent_history_start_ordinal\":3}}\n"
+        let old = "{\"ordinal\":1,\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":8,\"output_tokens\":1,\"total_tokens\":9},\"last_token_usage\":{\"input_tokens\":8,\"output_tokens\":1,\"total_tokens\":9}}}}\n"
+        let fresh = "{\"ordinal\":4,\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":9,\"cached_input_tokens\":1,\"output_tokens\":2,\"total_tokens\":11},\"last_token_usage\":{\"input_tokens\":9,\"cached_input_tokens\":1,\"output_tokens\":2,\"total_tokens\":11}}}}"
+        let scan = new_codex_scan()
+        scan_rollout("${header}${old}${fresh}", mut scan)
+        scan_rollout("${header}${old}${fresh}", mut scan)
+        assert scan.calls.len() == 1 && scan.calls[0].total == 11 && scan.calls[0].cache_read == 1
+        assert scan.mismatches == 0 && scan.invalid_events == 0
+
+        let no_bound = new_codex_scan()
+        scan_rollout("{\"type\":\"session_meta\",\"payload\":{\"id\":\"child\",\"originator\":\"codex_exec\",\"forked_from_id\":\"parent\"}}\n", mut no_bound)
+        assert no_bound.rejected_forks == 1 && no_bound.calls.len() == 0
+
+        let linked = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"chat\",\"originator\":\"codex_exec\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"turn-a\",\"model\":\"m\",\"effort\":\"high\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"turn_id\":\"turn-a\"}}\n{\"timestamp\":\"2026-01-01T00:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3},\"last_token_usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"turn-a\",\"duration_ms\":500,\"time_to_first_token_ms\":200}}"
+        let t2 = new_codex_scan()
+        scan_rollout(linked, mut t2)
+        link_requests(mut t2)
+        assert t2.calls.len() == 1 && t2.calls[0].complete && t2.calls[0].user_linked
+        assert t2.turns.len() == 1 && t2.turns[0].ttft_ms == 200 && t2.turns[0].wall_ms == 500
+    }
+}

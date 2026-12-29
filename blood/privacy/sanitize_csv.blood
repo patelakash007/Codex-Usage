@@ -1,0 +1,254 @@
+namespace codex_usage
+
+// Fail-closed public CSV projector: allowlisted columns, quote-aware rows,
+// unclosed-quote rejection, and blocked-term row drops.
+
+pub struct ExportSanitizeResult {
+    pub ok: bool
+    pub content: str
+    pub error_code: str
+    pub error_message: str
+    pub dropped_columns: u64,
+    pub dropped_rows: u64,
+}
+
+fn export_ok(content: str, dropped_columns: u64, dropped_rows: u64) -> ExportSanitizeResult {
+    ExportSanitizeResult {
+        ok: true,
+        content: content.clone(),
+        error_code: "",
+        error_message: "",
+        dropped_columns,
+        dropped_rows,
+    }
+}
+
+fn export_err(code: str, message: str) -> ExportSanitizeResult {
+    ExportSanitizeResult {
+        ok: false,
+        content: "",
+        error_code: code.clone(),
+        error_message: message.clone(),
+        dropped_columns: 0,
+        dropped_rows: 0,
+    }
+}
+
+fn sanitize_public_csv_strict(kind: str, text: str) -> ExportSanitizeResult {
+    let n = text.len()
+    if n == 0 { return export_err("empty_input", "CSV input is empty.") }
+    let allow = allowlist_for_kind(kind)
+    if allow.len() == 0 {
+        return export_err("unknown_schema", "Unknown public CSV kind (expected history, daily, or plan).")
+    }
+
+    // Parse header line (quote-aware, stripping optional UTF-8 BOM and CRLF).
+    let i: u64 = 0
+    if n >= 3 && text.byte(0) == 239 && text.byte(1) == 187 && text.byte(2) == 191 { i = 3 }
+    let h_starts = std.Vec.new<u64>()
+    let h_ends = std.Vec.new<u64>()
+    let fstart = i
+    let in_quote = false
+    let has_header_content = false
+    let header_done = false
+
+    while i <= n && !header_done {
+        let at_end = i == n
+        let b: u8 = if at_end { 10 } else { text.byte(i) }
+        if !at_end && in_quote {
+            if b == 34 {
+                if i + 1 < n && text.byte(i + 1) == 34 { i = i + 2 }
+                else { in_quote = false; i = i + 1 }
+            } else { i = i + 1 }
+        } else if !at_end && b == 34 {
+            in_quote = true
+            has_header_content = true
+            i = i + 1
+        } else if b == 44 || b == 10 {
+            let fend = i
+            if fend > fstart && text.byte(fend - 1) == 13 { fend = fend - 1 }
+            h_starts.push(fstart)
+            h_ends.push(fend)
+            if b == 10 { header_done = true } else { has_header_content = true }
+            i = i + 1
+            fstart = i
+        } else {
+            if b != 13 && b != 32 && b != 9 { has_header_content = true }
+            i = i + 1
+        }
+    }
+
+    if !has_header_content { return export_err("empty_input", "CSV header is empty.") }
+    if in_quote { return export_err("invalid_header", "CSV header has an unclosed quote.") }
+
+    let proj_cols = std.Vec.new<u64>()
+    let proj_names = std.Vec.new<str>()
+    let k: u64 = 0
+    while k < allow.len() {
+        let src_idx = find_header_col(text, h_starts, h_ends, allow[k])
+        if src_idx != std.u64.MAX {
+            proj_cols.push(src_idx)
+            proj_names.push(allow[k].clone())
+        }
+        k = k + 1
+    }
+
+    let kept_count = proj_cols.len()
+    if kept_count == 0 {
+        return export_err("invalid_header", "CSV header contains no allowlisted columns for the requested schema.")
+    }
+    let dropped_columns = h_starts.len() - kept_count
+
+    let canonical_identity = dropped_columns == 0
+    if canonical_identity {
+        let p: u64 = 0
+        while p < kept_count {
+            if proj_cols[p] != p { canonical_identity = false }
+            p = p + 1
+        }
+    }
+
+    let out = ""
+    let h_idx: u64 = 0
+    while h_idx < kept_count {
+        if h_idx > 0 { out.push(",") }
+        out.push(proj_names[h_idx])
+        h_idx = h_idx + 1
+    }
+    out.push("\n")
+
+    let dropped_rows: u64 = 0
+    let r_starts = std.Vec.new<u64>()
+    let r_ends = std.Vec.new<u64>()
+    let row_start = i
+    fstart = i
+    in_quote = false
+    let has_content = false
+
+    while i <= n {
+        let at_end = i == n
+        if at_end && in_quote {
+            return export_err("invalid_row", "CSV data row has an unclosed quote.")
+        }
+        let b: u8 = if at_end { 10 } else { text.byte(i) }
+        if !at_end && in_quote {
+            if b == 34 {
+                if i + 1 < n && text.byte(i + 1) == 34 { i = i + 2 }
+                else { in_quote = false; i = i + 1 }
+            } else { i = i + 1 }
+        } else if !at_end && b == 34 {
+            in_quote = true
+            has_content = true
+            i = i + 1
+        } else if b == 44 || b == 10 {
+            let fend = i
+            if fend > fstart && text.byte(fend - 1) == 13 { fend = fend - 1 }
+            r_starts.push(fstart)
+            r_ends.push(fend)
+            if b == 10 {
+                if has_content {
+                    let row_end = i
+                    if row_end > row_start && text.byte(row_end - 1) == 13 { row_end = row_end - 1 }
+                    let field_count = r_starts.len()
+                    if canonical_identity && field_count == kept_count {
+                        if is_blocked_public_span(text, row_start, row_end) {
+                            dropped_rows = dropped_rows + 1
+                        } else {
+                            out.push(text[row_start..row_end].clone())
+                            out.push("\n")
+                        }
+                    } else {
+                        let blocked = false
+                        let p: u64 = 0
+                        while p < kept_count && !blocked {
+                            let src = proj_cols[p]
+                            if src < field_count {
+                                if is_blocked_public_span(text, r_starts[src], r_ends[src]) { blocked = true }
+                            }
+                            p = p + 1
+                        }
+                        if blocked {
+                            dropped_rows = dropped_rows + 1
+                        } else {
+                            let c: u64 = 0
+                            while c < kept_count {
+                                if c > 0 { out.push(",") }
+                                let src = proj_cols[c]
+                                if src < field_count {
+                                    let fs = r_starts[src]
+                                    let fe = r_ends[src]
+                                    if fe > fs { out.push(text[fs..fe].clone()) }
+                                }
+                                c = c + 1
+                            }
+                            out.push("\n")
+                        }
+                    }
+                }
+                r_starts.clear()
+                r_ends.clear()
+                has_content = false
+                in_quote = false
+                i = i + 1
+                fstart = i
+                row_start = i
+            } else {
+                has_content = true
+                i = i + 1
+                fstart = i
+            }
+        } else {
+            if b != 13 && b != 32 && b != 9 { has_content = true }
+            i = i + 1
+        }
+    }
+
+    if in_quote { return export_err("invalid_row", "CSV data row has an unclosed quote.") }
+
+    export_ok(out, dropped_columns, dropped_rows)
+}
+
+test "sanitize_public_csv_strict enforces Codex history, daily, and plan allowlists" {
+    let h_hdr = "timestamp,trigger,version,plan_as_of,rate_id,live,measured,quality,sessions,plan,short,short_reset,short_min,week,week_reset,week_min,reset_credits,local_5h_calls,local_5h_tokens,local_5h_cost,fresh_in,cache_read,out,thinking,visible,total,cost,cost_uncached,cost_fresh,cost_cache,cost_thinking,cost_visible,calls,cache_saved,cache_hit_pct,thinking_pct,unpriced"
+    let h_row = "2026-12-23 19:24:11,manual,0.179.0,2026-12-23 05:30,c796b403351e,True,2026-12-23 19:24:11,complete,175,plus,0.0,1798046797,300,82.0,1798381433,10080,0,,,,12124580,300416945,1966459,824900,1141559,314507984,118.68168758,1363.1459324999998,27.5575184,66.07178138,2.4932161,22.5591717,3205,1244.4642449199998,96.12064988804288,41.94849727352566,7"
+    let h_res = sanitize_public_csv_strict("history", "${h_hdr}\n${h_row}")
+    assert h_res.ok
+    assert h_res.dropped_columns == 0 && h_res.dropped_rows == 0
+    assert h_res.content == "${h_hdr}\n${h_row}\n"
+
+    let d_hdr = "day,rate,fresh_in,cache_read,out,thinking,visible,total,cost,cost_uncached,cost_fresh,cost_cache,cost_thinking,cost_visible,calls,cache_saved,cache_hit_pct,thinking_pct,unpriced"
+    let d_row = "2026-12-23,r1,12124580,300416945,1966459,824900,1141559,314507984,118.68,1363.14,27.55,66.07,2.49,22.55,3205,1244.46,96.12,41.94,7"
+    let d_res = sanitize_public_csv_strict("daily", "${d_hdr}\n${d_row}")
+    assert d_res.ok && d_res.dropped_columns == 0 && d_res.dropped_rows == 0
+
+    let p_hdr = "window,plan,start,end,as_of,start_utc,end_utc,as_of_utc,status,used_pct,accounting_complete"
+    let p_row = "Weekly,plus,2026-12-24 02:03,2026-12-31 02:03,2026-12-27 05:30,2026-12-23T20:33:59+00:00,2026-12-30T20:33:59+00:00,2026-12-27T00:00:00+00:00,Through report date,45.27876990,True"
+    let p_res = sanitize_public_csv_strict("plan", "${p_hdr}\n${p_row}")
+    assert p_res.ok && p_res.dropped_columns == 0 && p_res.dropped_rows == 0
+}
+
+test "csv projector strips unknown private columns, quoted commas, and missing newline" {
+    let raw = "cost,private_note,day,email_hash,calls\r\n1.25,\"secret, ₹500\",2026-12-26,abc123,10\r\n2.50,\"note, private\",2026-12-27,def456,20"
+    let res = sanitize_public_csv_strict("daily", raw)
+    assert res.ok
+    assert res.dropped_columns == 2
+    assert res.dropped_rows == 0
+    assert res.content == "day,cost,calls\n2026-12-26,1.25,10\n2026-12-27,2.50,20\n"
+    assert !res.content.contains("private_note")
+    assert !res.content.contains("secret")
+
+    let h_raw = "timestamp,private_note,plan\n2026-12-27 10:00:00,private,plus\n2026-12-27 11:00:00,private,Paid-Inr 500"
+    let h_res = sanitize_public_csv_strict("history", h_raw)
+    assert h_res.ok
+    assert h_res.dropped_columns == 1
+    assert h_res.dropped_rows == 1
+    assert h_res.content == "timestamp,plan\n2026-12-27 10:00:00,plus\n"
+}
+
+test "sanitize_public_csv_strict returns structured error codes on invalid inputs" {
+    assert sanitize_public_csv_strict("daily", "").error_code == "empty_input"
+    assert sanitize_public_csv_strict("unknown", "a,b\n1,2\n").error_code == "unknown_schema"
+    assert sanitize_public_csv_strict("daily", "billing_note,email_hash\nsecret,hash\n").error_code == "invalid_header"
+    assert sanitize_public_csv_strict("daily", "\"day,calls\n2026-12-27,10\n").error_code == "invalid_header"
+    assert sanitize_public_csv_strict("daily", "day,calls\n2026-12-27,\"10\n").error_code == "invalid_row"
+}

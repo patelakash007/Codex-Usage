@@ -2,7 +2,7 @@
 
 Read this alongside `AGENTS.md` before designing, editing, or rebuilding the `Codex-usage` dashboard (`index.html` and `blood/dashboard/`).
 
-> **Status:** Permanent 5-tab UI contract for `Codex-usage` (matching `Agy-usage`'s proven 5-tab design). Use this as the exact specification when rebuilding `blood/dashboard.blood` into modular `blood/dashboard/` files and for all future dashboard edits.
+> **Status:** Fully implemented and live in the 5-tab Blood renderer (`blood/dashboard/`). Treat this file as the permanent UI contract for all future dashboard edits.
 
 ---
 

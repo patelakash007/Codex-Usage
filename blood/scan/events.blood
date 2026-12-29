@@ -1,0 +1,213 @@
+namespace codex_usage
+
+// Rollout event parsing: token_count reconciliation, AgentMessage speed,
+// task_complete timing, and tool categorization.
+
+fn valid_tokens(t: TokenCounts) -> bool {
+    t.cached <= t.input && t.reasoning <= t.output &&
+        t.total >= t.input && t.total - t.input == t.output
+}
+
+fn same_tokens(a: TokenCounts, b: TokenCounts) -> bool {
+    a.input == b.input && a.cached == b.cached && a.output == b.output &&
+        a.reasoning == b.reasoning && a.total == b.total
+}
+
+fn covers_tokens(current: TokenCounts, previous: TokenCounts) -> bool {
+    current.input >= previous.input && current.cached >= previous.cached &&
+        current.output >= previous.output && current.reasoning >= previous.reasoning &&
+        current.total >= previous.total
+}
+
+fn token_delta(current: TokenCounts, previous: TokenCounts) -> Option<TokenCounts> {
+    if !covers_tokens(current, previous) { return .None }
+    let diff = TokenCounts {
+        input: current.input - previous.input,
+        cached: current.cached - previous.cached,
+        output: current.output - previous.output,
+        reasoning: current.reasoning - previous.reasoning,
+        total: current.total - previous.total,
+    }
+    if valid_tokens(diff) { .Some(diff) } else { .None }
+}
+
+fn parse_token_counts(c: std.json.Cursor) -> Option<TokenCounts> {
+    match (try read_token_counts(c)).ok() {
+        .Some(value) => if valid_tokens(value) { .Some(value) } else { .None },
+        .None => .None,
+    }
+}
+
+fn read_token_counts(c: std.json.Cursor) -> TokenCounts fails { std.json.Bad } {
+    TokenCounts {
+        input: c.field("input_tokens")?.as_u64()?,
+        cached: c.u64_or("cached_input_tokens", 0)?,
+        output: c.field("output_tokens")?.as_u64()?,
+        reasoning: c.u64_or("reasoning_output_tokens", 0)?,
+        total: c.field("total_tokens")?.as_u64()?,
+    }
+}
+
+struct UsageEvent {
+    cumulative: TokenCounts
+    last: TokenCounts
+    cache_writes: u64
+    reasoning_recorded: bool
+}
+
+fn parse_usage_event(data: [u8]) -> Option<UsageEvent> {
+    (try read_usage_event(data)).ok() ?? .None
+}
+
+fn read_usage_event(data: [u8]) -> Option<UsageEvent> fails { std.json.Bad } {
+    let _validated = std.json.Doc.parse_bytes(data)?
+    let root = std.json.Cursor.new(data)
+    if root.str_or("type", "")? != "event_msg" { return .None }
+    let payload = root.field("payload")?
+    if payload.str_or("type", "")? != "token_count" { return .None }
+    let info = payload.field("info")?
+    let last = info.field("last_token_usage")?
+    let last_counts = parse_token_counts(last)
+    let total_counts = parse_token_counts(info.field("total_token_usage")?)
+    match (last_counts, total_counts) {
+        (.Some(l), .Some(t)) => .Some(UsageEvent {
+            cumulative: t,
+            last: l,
+            cache_writes: last.u64_or("cache_write_input_tokens", 0)?,
+            reasoning_recorded: last.get_field("reasoning_output_tokens")?.is_some(),
+        }),
+        (.None, .Some(t)) => {
+            // Post-compaction snapshots emit input=0, output=0, total=context.
+            let li = last.u64_or("input_tokens", 1)?
+            let lo = last.u64_or("output_tokens", 1)?
+            let lt = last.u64_or("total_tokens", 0)?
+            if li == 0 && lo == 0 && lt > 0 {
+                .Some(UsageEvent {
+                    cumulative: t,
+                    last: zero_tokens(),
+                    cache_writes: 0,
+                    reasoning_recorded: false,
+                })
+            } else { .None }
+        }
+        _ => .None,
+    }
+}
+
+fn reconcile_usage(event: UsageEvent, previous: TokenCounts, first_fork_event: bool) -> Reconciled {
+    if same_tokens(event.cumulative, previous) {
+        return Reconciled { tokens: zero_tokens(), duplicate: true, mismatch: false }
+    }
+    if first_fork_event && same_tokens(previous, zero_tokens()) && covers_tokens(event.cumulative, event.last) {
+        return Reconciled { tokens: event.last, duplicate: false, mismatch: false }
+    }
+    match token_delta(event.cumulative, previous) {
+        .Some(delta) => {
+            if same_tokens(delta, event.last) {
+                Reconciled { tokens: delta, duplicate: false, mismatch: false }
+            } else {
+                Reconciled { tokens: event.last, duplicate: false, mismatch: true }
+            }
+        }
+        .None => Reconciled { tokens: event.last, duplicate: false, mismatch: true },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Timing & tool helpers
+// ---------------------------------------------------------------------------
+
+fn json_opt_u64(c: std.json.Cursor, key: str) -> Option<u64> {
+    (try c.opt_u64(key)).ok() ?? .None
+}
+
+fn optional_text(c: std.json.Cursor, field: str) -> str {
+    ((try c.opt_str(field)).ok() ?? .None) ?? ""
+}
+
+fn between_ms(start: Option<u64>, finish: Option<u64>, scale: u64) -> Option<u64> {
+    if start is .Some(a) && finish is .Some(b) {
+        if b >= a && b - a <= 2678400000 / scale { return .Some((b - a) * scale) }
+    }
+    .None
+}
+
+fn event_time(ts: str) -> (u64, str, u64) needs { std.sys.Clock } {
+    if (try std.time.parse_rfc3339(ts)).ok() is .Some(parsed) {
+        let sec = (parsed.ns / 1000000000).to_u64()
+        let dt = (try std.time.local(parsed)).ok() ?? std.time.utc(parsed)
+        let day = std.time.format_date(dt.date)
+        let hour = dt.time.hour.to_u64()
+        return (sec, day, hour)
+    }
+    (0, "", 0)
+}
+
+// Wall time prefers duration_ms, then started_at/completed_at.
+fn turn_wall_ms(p: std.json.Cursor) -> Option<u64> {
+    let elapsed = between_ms(json_opt_u64(p, "started_at"), json_opt_u64(p, "completed_at"), 1000)
+    if json_opt_u64(p, "duration_ms") is .Some(d) {
+        if d <= 2678400000 { return .Some(d) }
+    }
+    elapsed
+}
+
+fn turn_ttft_ms(p: std.json.Cursor, wall: u64) -> u64 {
+    if json_opt_u64(p, "time_to_first_token_ms") is .Some(f) {
+        if wall == 0 || f <= wall { return f }
+    }
+    0
+}
+
+fn turn_has_error(p: std.json.Cursor) -> bool {
+    if ((try p.opt_field("error")).ok() ?? .None) is .Some(err) {
+        (try err.as_null()).is_err()
+    } else { false }
+}
+
+fn agent_gen_ms(p: std.json.Cursor) -> Option<u64> {
+    between_ms(json_opt_u64(p, "started_at_ms"), json_opt_u64(p, "completed_at_ms"), 1)
+}
+
+fn tool_duration_ms(p: std.json.Cursor) -> Option<u64> {
+    between_ms(json_opt_u64(p, "started_at_ms"), json_opt_u64(p, "completed_at_ms"), 1)
+}
+
+fn tool_failed(item: std.json.Cursor) -> bool {
+    optional_text(item, "status") == "failed"
+}
+
+fn tool_category(item_type: str) -> str {
+    if item_type == "CommandExecution" { return "Terminal" }
+    if item_type == "FileChange" { return "Edit or write" }
+    if item_type == "ImageView" { return "Read or search" }
+    if item_type == "McpToolCall" { return "MCP tools" }
+    if item_type == "Extension" { return "Extension" }
+    if item_type == "CollabAgentToolCall" || item_type == "SubAgentActivity" { return "Helper" }
+    if item_type == "ContextCompaction" { return "Context summary" }
+    // Future-proof: keep new tool item types visible instead of dropping them.
+    if item_type.ends_with("ToolCall") || item_type.ends_with("Execution")
+        || item_type.ends_with("Change") || item_type.ends_with("Activity") {
+        return "Other"
+    }
+    ""
+}
+
+test "token counts validate subsets and deltas avoid underflow" {
+    let data = std.bytes.of_str("{\"input_tokens\":12,\"cached_input_tokens\":2,\"output_tokens\":3,\"reasoning_output_tokens\":1,\"total_tokens\":15}")
+    assert parse_token_counts(std.json.Cursor.new(data.view_of())).is_some()
+    let bad = std.bytes.of_str("{\"input_tokens\":1,\"cached_input_tokens\":2,\"output_tokens\":3,\"total_tokens\":4}")
+    assert parse_token_counts(std.json.Cursor.new(bad.view_of())).is_none()
+    let a = TokenCounts { input: 12, cached: 2, output: 3, reasoning: 1, total: 15 }
+    assert token_delta(a, zero_tokens()).is_some()
+    assert token_delta(zero_tokens(), a).is_none()
+    assert tool_category("CommandExecution") == "Terminal"
+    assert tool_category("FileChange") == "Edit or write"
+    assert tool_category("ImageView") == "Read or search"
+    assert tool_category("McpToolCall") == "MCP tools"
+    assert tool_category("Extension") == "Extension"
+    assert tool_category("SubAgentActivity") == "Helper"
+    assert tool_category("ContextCompaction") == "Context summary"
+    assert tool_category("NewFutureToolCall") == "Other"
+    assert tool_category("message") == ""
+}

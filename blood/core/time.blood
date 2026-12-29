@@ -1,0 +1,111 @@
+namespace codex_usage
+
+// Local calendar helpers, IST traffic bands, and prompt-size strata.
+
+fn day_key_compact(data: [u8], start: u64, end: u64) -> u64 {
+    let key: u64 = 0
+    let i = start
+    let digits: u64 = 0
+    while i < end && digits < 8 {
+        let b = data[i]
+        if b >= 48 && b <= 57 {
+            key = key * 10 + (b - 48).to_u64()
+            digits = digits + 1
+        }
+        i = i + 1
+    }
+    key
+}
+
+fn day_key_str(s: str) -> u64 {
+    let bs = std.bytes.of_str(s)
+    day_key_compact(bs.view_of(), 0, bs.len())
+}
+
+fn month_short(mm: str) -> str {
+    if mm == "01" { "Jan" }
+    else if mm == "02" { "Feb" }
+    else if mm == "03" { "Mar" }
+    else if mm == "04" { "Apr" }
+    else if mm == "05" { "May" }
+    else if mm == "06" { "Jun" }
+    else if mm == "07" { "Jul" }
+    else if mm == "08" { "Aug" }
+    else if mm == "09" { "Sep" }
+    else if mm == "10" { "Oct" }
+    else if mm == "11" { "Nov" }
+    else if mm == "12" { "Dec" }
+    else { mm.clone() }
+}
+
+fn strip_leading_zero(dd: str) -> str {
+    if dd.len() == 2 && dd.byte(0) == 48 { dd[1..2].clone() } else { dd.clone() }
+}
+
+fn day_label(day: str) -> str {
+    if day.len() != 10 { return "—" }
+    "${month_short(day[5..7].clone())} ${strip_leading_zero(day[8..10].clone())}"
+}
+
+fn days_in_month(day: str) -> u64 {
+    if day.len() < 10 { return 30 }
+    let y = (try std.num.parse_u64(day[0..4])).ok() ?? 0
+    let m = (try std.num.parse_u64(day[5..7])).ok() ?? 0
+    if m == 2 {
+        let leap = (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+        if leap { 29 } else { 28 }
+    } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+}
+
+fn days_between(start_day: str, end_day: str) -> u64 {
+    if start_day.len() != 10 || end_day.len() != 10 { return 0 }
+    let .Some(a) = (try std.time.parse_date(start_day)).ok() else { return 0 }
+    let .Some(b) = (try std.time.parse_date(end_day)).ok() else { return 0 }
+    let an = std.time.days_from_civil(a)
+    let bn = std.time.days_from_civil(b)
+    if bn >= an { (bn - an).to_u64() } else { 0 }
+}
+
+fn local_stamp(t: std.time.Timestamp, format: str) -> str needs { std.sys.Clock } {
+    let local = (try std.time.local(t)).ok() ?? std.time.utc(t)
+    std.time.format_civil(local, format)
+}
+
+fn fmt_epoch_short(ts_sec: u64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: ts_sec.to_i64() * 1000000000 }
+    let dt = (try std.time.local(t)).ok() ?? std.time.utc(t)
+    std.time.format_civil(dt, "%b %d %H:%M")
+}
+
+// IST day boundary: local midnight at UTC+05:30.
+fn ist_day_start(now: u64) -> u64 {
+    let elapsed = (now + 19800) % 86400
+    if elapsed <= now { now - elapsed } else { 0 }
+}
+
+// 0 = US peak (18-04 IST), 1 = India day (09-18 IST), 2 = off-peak (04-09 IST).
+fn traffic_band(h: u64) -> u64 {
+    if h >= 18 || h < 4 { 0 } else if h >= 9 { 1 } else { 2 }
+}
+
+fn prompt_stratum(input_tokens: u64) -> u64 {
+    if input_tokens < 30000 { 0 }
+    else if input_tokens < 100000 { 1 }
+    else if input_tokens < 200000 { 2 }
+    else { 3 }
+}
+
+test "local timestamps, IST midnight, and traffic bands are exact" {
+    let midnight: u64 = 20000 * 86400 - 19800
+    assert ist_day_start(midnight - 1) == midnight - 86400
+    assert ist_day_start(midnight) == midnight
+    assert ist_day_start(midnight + 86399) == midnight
+    assert traffic_band(2) == 0 && traffic_band(20) == 0
+    assert traffic_band(9) == 1 && traffic_band(17) == 1
+    assert traffic_band(4) == 2 && traffic_band(8) == 2
+    assert prompt_stratum(29999) == 0 && prompt_stratum(30000) == 1
+    assert prompt_stratum(100000) == 2 && prompt_stratum(200000) == 3
+    assert day_label("2026-12-29") == "Dec 29"
+    assert days_in_month("2026-02-10") == 28 && days_in_month("2028-02-10") == 29
+    assert days_between("2026-12-01", "2026-12-08") == 7
+}

@@ -1,0 +1,79 @@
+namespace codex_usage
+
+// Decorative Codex orbital mark. Data charts stay separate.
+
+fn planet() -> str {
+    let svg = "<svg class='orbit' viewBox='0 0 170 150' aria-hidden='true'>"
+    svg.push("<defs><linearGradient id='glow' x2='30%' y2='100%'><stop stop-color='#d9fff8'/><stop offset='.6' stop-color='#7fe6d6'/><stop offset='1' stop-color='#0b6f63'/></linearGradient></defs>")
+    svg.push("<path fill='#e7fffb' d='M36 17Q37 27 47 28Q37 29 36 39Q35 29 25 28Q35 27 36 17M135 97Q136 106 145 107Q136 108 135 117Q134 108 125 107Q134 106 135 97M142 16V28M136 22H148'/>")
+    svg.push("<circle cx='22' cy='67' r='3' fill='#fff3a8'/><circle cx='119' cy='19' r='3' fill='#c9fff4'/><circle cx='103' cy='132' r='2' fill='#fff'/>")
+    svg.push("<g transform='rotate(-24 84 75)'><ellipse cx='84' cy='75' rx='81' ry='29' fill='none' stroke='#b9fff2' stroke-opacity='.48' stroke-dasharray='3 5'/>")
+    svg.push("<circle class='satellite far' cx='84' cy='75' r='5' fill='#fff3a8'/>")
+    svg.push("<ellipse cx='84' cy='75' rx='74' ry='17' fill='none' stroke='#7fe6d6' stroke-width='7'/><circle cx='84' cy='75' r='45' fill='url(#glow)'/>")
+    svg.push("<path fill='#d9fff8' d='M42 58Q85 67 126 58L129 70Q85 81 39 70Z'/><path fill='#0b6f63' d='M44 95Q82 105 124 95Q111 119 84 120Q58 120 44 95'/>")
+    svg.push("<path d='M10 75C10 97 158 97 158 75' stroke='#f4fffc' stroke-width='7' fill='none' stroke-linecap='round'/><path d='M62 43Q70 38 80 38' fill='none' stroke='white' stroke-linecap='round' stroke-width='5'/>")
+    svg.push("<circle class='satellite near' cx='84' cy='75' r='5' fill='#fff3a8' transform='translate(81 0)'/></g>")
+    svg.push("<path d='M143 21V35M136 28H150M33 118V128M28 123H38' stroke='white' stroke-width='3' stroke-linecap='round'/></svg>")
+    svg
+}
+
+fn token_donut(life: PeriodSlice) -> str {
+    let parts = [life.cache_read, life.fresh_in, life.visible, life.thinking]
+    let colors = ["violet", "teal", "peach", "pink"]
+    let names = ["Cached", "Fresh input", "Visible", "Thinking"]
+    let arcs = "<svg viewBox='0 0 120 120' aria-hidden='true'><circle cx='60' cy='60' r='49' fill='none' stroke='var(--soft)' stroke-width='16'/>"
+    let legend = ""
+    let offset: u64 = 0
+    let i: u64 = 0
+    while i < parts.len() {
+        let pct = pct_x10_ratio(parts[i], life.total_tokens)
+        let shade = colors[i]
+        let start = rounded_mean(offset * 3079, life.total_tokens)
+        let finish = rounded_mean((offset + parts[i]) * 3079, life.total_tokens)
+        arcs.push("<circle cx='60' cy='60' r='49' fill='none' stroke='var(--${shade})' stroke-width='16' stroke-dasharray='${fmt_x10_plain(finish - start)} 310' stroke-dashoffset='-${fmt_x10_plain(start)}' transform='rotate(-90 60 60)'/>")
+        offset = offset + parts[i]
+        let share = if parts[i] > 0 && pct == 0 { "&lt;0.1%" } else { fmt_pct_x10(pct) }
+        legend.push("<div class='row'><span><i class='dot' style='background:var(--${shade})'></i>${names[i]}</span><b>${share}</b></div>")
+        i = i + 1
+    }
+    "<div class='row'><div class='ring'>${arcs}</svg><div><b>${fmt_pct_x10(life.cache_hit_x10)}</b><small>Cache hit</small></div></div><div class='legend'>${legend}</div></div>"
+}
+
+fn plot_bars(values: [u64], split: u64, a: str, b: str) -> str {
+    let peak: u64 = 0
+    let i: u64 = 0
+    while i < values.len() {
+        if peak < values[i] { peak = values[i] }
+        i = i + 1
+    }
+    let html = "<div class='bars'>"
+    i = 0
+    while i < values.len() {
+        let height = fmt_x10_plain(pct_x10_ratio(values[i], peak))
+        let color = if i < split { a } else { b }
+        html.push("<span style='height:${height}%;background:var(--${color});--lag:${i * 16}ms'></span>")
+        i = i + 1
+    }
+    html.push("</div>")
+    html
+}
+
+// 12 two-hour IST buckets (00..24): night = 20-04 IST (indices 0,1,10,11).
+fn plot_rhythm_bars(values: [u64]) -> str {
+    let peak: u64 = 0
+    let i: u64 = 0
+    while i < values.len() {
+        if peak < values[i] { peak = values[i] }
+        i = i + 1
+    }
+    let html = "<div class='bars'>"
+    i = 0
+    while i < values.len() {
+        let height = fmt_x10_plain(pct_x10_ratio(values[i], peak))
+        let color = if i < 2 || i >= 10 { "violet" } else { "teal" }
+        html.push("<span style='height:${height}%;background:var(--${color});--lag:${i * 16}ms'></span>")
+        i = i + 1
+    }
+    html.push("</div>")
+    html
+}

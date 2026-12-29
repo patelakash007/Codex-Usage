@@ -1,0 +1,278 @@
+namespace codex_usage
+
+// Cache vs lifetime average, cache-after-break decay, cap watch, and refills.
+
+@derive(Copy)
+pub struct ReuseBand {
+    pub calls: u64
+    pub fresh: u64
+    pub cached: u64
+}
+
+pub struct CapComparison {
+    pub window: str
+    pub through: str
+    pub checks: u64
+    pub prior: u64
+    pub recent: u64
+}
+
+@derive(Copy)
+pub struct CacheVsAvg {
+    pub valid: bool
+    pub has_unpriced: bool
+    pub baseline_x10: u64
+    pub hit_x10: u64
+    pub diff_abs_x10: u64
+    pub diff_neg: bool
+    pub delta_usd_x10000: u64
+    pub saved_more: bool
+}
+
+@derive(Copy)
+pub struct ResetSummary {
+    pub snapshots: u64
+    pub refills: u64
+}
+
+pub struct Discoveries {
+    pub today_cache: CacheVsAvg
+    pub reuse: Vec<ReuseBand>
+    pub limits: Vec<CapComparison>
+    pub refills: ResetSummary
+}
+
+fn empty_cache_vs_avg() -> CacheVsAvg {
+    CacheVsAvg {
+        valid: false, has_unpriced: false, baseline_x10: 0, hit_x10: 0,
+        diff_abs_x10: 0, diff_neg: false, delta_usd_x10000: 0, saved_more: true,
+    }
+}
+
+fn empty_discoveries() -> Discoveries {
+    Discoveries {
+        today_cache: empty_cache_vs_avg(),
+        reuse: [], limits: [],
+        refills: ResetSummary { snapshots: 0, refills: 0 },
+    }
+}
+
+fn add_reuse_sample(a: CodexCallSample, b: CodexCallSample, mut bands: Vec<ReuseBand>) {
+    if a.session_number == b.session_number && a.ts_sec > 0 && b.ts_sec >= a.ts_sec
+        && b.fresh_in + b.cache_read > 0 {
+        let gap = b.ts_sec - a.ts_sec
+        let switched = a.variant_label != b.variant_label
+        let index: u64 = if switched { 4 }
+            else if gap < 60 { 0 } else if gap < 300 { 1 }
+            else if gap < 1800 { 2 } else { 3 }
+        bands[index].calls = bands[index].calls + 1
+        bands[index].fresh = bands[index].fresh + b.fresh_in
+        bands[index].cached = bands[index].cached + b.cache_read
+    }
+}
+
+fn cache_after_breaks(calls: [CodexCallSample]) -> Vec<ReuseBand> {
+    let bands = Vec.with_capacity<ReuseBand>(5)
+    while bands.len() < 5 { bands.push(ReuseBand { calls: 0, fresh: 0, cached: 0 }) }
+    let i: u64 = 1
+    while i < calls.len() {
+        add_reuse_sample(calls[i - 1], calls[i], mut bands)
+        i = i + 1
+    }
+    bands
+}
+
+fn cap_comparison(rows: [CapRow], window: str) -> CapComparison {
+    let result = CapComparison { window: window.clone(), through: "", checks: 0, prior: 0, recent: 0 }
+    let recent_vals = Vec.new<u64>()
+    let prior_vals = Vec.new<u64>()
+    let rate = ""
+    let last_end = ""
+    let i = rows.len()
+    while i > 0 && result.checks < 10 {
+        i = i - 1
+        let r = rows[i]
+        if r.window != window { continue }
+        if r.rate_id == "" { continue }
+        if rate != "" && r.rate_id != rate { break }
+        rate = r.rate_id.clone()
+        if r.cap_x10000 == 0 || r.start.len() < 10 { continue }
+        if last_end != "" && r.end >= last_end { continue }
+        let .Some(date) = (try std.time.parse_date(r.start[0..10])).ok() else { continue }
+        if result.checks == 0 { result.through = std.time.format_date(date) }
+        last_end = r.end.clone()
+        if result.checks < 5 { recent_vals.push(r.cap_x10000) } else { prior_vals.push(r.cap_x10000) }
+        result.checks = result.checks + 1
+    }
+    if result.checks == 10 {
+        result.prior = median_u64(prior_vals)
+        result.recent = median_u64(recent_vals)
+    }
+    result
+}
+
+// Compares today's actual input spend against the same tokens at the lifetime
+// average cache hit rate, using each call's own rates.json tier.
+fn compute_cache_vs_avg(calls: [CodexCallSample], start_sec: u64, end_sec: u64, baseline_hit_x10000: u64) -> CacheVsAvg {
+    if baseline_hit_x10000 == 0 { return empty_cache_vs_avg() }
+    let sum_fresh: u64 = 0
+    let sum_cache: u64 = 0
+    let act_sum: u64 = 0
+    let base_sum: u64 = 0
+    let has_unpriced = false
+    let i: u64 = 0
+    while i < calls.len() {
+        let c = calls[i]
+        if c.ts_sec >= start_sec && c.ts_sec < end_sec {
+            let tot_in = c.fresh_in + c.cache_read
+            if tot_in > 0 {
+                sum_fresh = sum_fresh + c.fresh_in
+                sum_cache = sum_cache + c.cache_read
+                if !c.known_price {
+                    has_unpriced = true
+                } else {
+                    let act_in = token_micro_usd(c.fresh_in, c.rate_fresh_x10000)
+                        + token_micro_usd(c.cache_read, c.rate_cache_x10000)
+                    let base_cache = (tot_in * baseline_hit_x10000 + 5000) / 10000
+                    let base_fresh = tot_in - base_cache
+                    let base_in = token_micro_usd(base_fresh, c.rate_fresh_x10000)
+                        + token_micro_usd(base_cache, c.rate_cache_x10000)
+                    act_sum = act_sum + act_in
+                    base_sum = base_sum + base_in
+                }
+            }
+        }
+        i = i + 1
+    }
+    if sum_fresh + sum_cache == 0 { return empty_cache_vs_avg() }
+    let baseline_x10 = (baseline_hit_x10000 + 5) / 10
+    let hit_x10 = cache_hit_pct_x10(sum_fresh, sum_cache)
+    let diff_neg = hit_x10 < baseline_x10
+    let diff_abs_x10 = if diff_neg { baseline_x10 - hit_x10 } else { hit_x10 - baseline_x10 }
+    let saved_more = base_sum >= act_sum
+    let delta_usd_x10000 = if has_unpriced {
+        0
+    } else if saved_more {
+        micro_to_x10000(base_sum - act_sum)
+    } else {
+        micro_to_x10000(act_sum - base_sum)
+    }
+    CacheVsAvg {
+        valid: true,
+        has_unpriced: has_unpriced,
+        baseline_x10: baseline_x10,
+        hit_x10: hit_x10,
+        diff_abs_x10: diff_abs_x10,
+        diff_neg: diff_neg,
+        delta_usd_x10000: delta_usd_x10000,
+        saved_more: saved_more,
+    }
+}
+
+fn lifetime_cache_hit_x10000(days: [DailyRow], calls: [CodexCallSample]) -> u64 {
+    let fresh: u64 = 0
+    let cache: u64 = 0
+    let i: u64 = 0
+    while i < days.len() {
+        fresh = fresh + days[i].fresh_in
+        cache = cache + days[i].cache_read
+        i = i + 1
+    }
+    if fresh + cache == 0 {
+        i = 0
+        while i < calls.len() {
+            fresh = fresh + calls[i].fresh_in
+            cache = cache + calls[i].cache_read
+            i = i + 1
+        }
+    }
+    let total = fresh + cache
+    if total == 0 { 0 } else { (cache * 10000 + total / 2) / total }
+}
+
+fn fmt_cache_vs_avg_short(c: CacheVsAvg) -> str {
+    if !c.valid { return "" }
+    let sign = if c.diff_neg { "−" } else { "+" }
+    let pts = "${sign}${c.diff_abs_x10 / 10}.${c.diff_abs_x10 % 10} pts"
+    if c.has_unpriced {
+        "today ${fmt_pct_x10(c.hit_x10)}, ${pts} vs avg"
+    } else if c.delta_usd_x10000 < 50 {
+        "today ${fmt_pct_x10(c.hit_x10)}, ${pts} · on par with ${fmt_pct_x10(c.baseline_x10)} avg"
+    } else if c.saved_more {
+        "today ${fmt_pct_x10(c.hit_x10)}, ${pts} · ${fmt_money_ui(c.delta_usd_x10000)} less than ${fmt_pct_x10(c.baseline_x10)} avg"
+    } else {
+        "today ${fmt_pct_x10(c.hit_x10)}, ${pts} · ${fmt_money_ui(c.delta_usd_x10000)} more than ${fmt_pct_x10(c.baseline_x10)} avg"
+    }
+}
+
+fn build_discoveries(calls: [CodexCallSample], days: [DailyRow], history: [HistoryRow], caps: [CapRow], now: u64) -> Discoveries {
+    let d = empty_discoveries()
+    d.reuse = cache_after_breaks(calls)
+    d.limits.push(cap_comparison(caps, "week"))
+    d.limits.push(cap_comparison(caps, "short"))
+    d.refills = ResetSummary { snapshots: history.len(), refills: count_reset_increases(history) }
+    if now < 172800 || calls.len() == 0 { return d }
+    let start = ist_day_start(now)
+    let base_hit = lifetime_cache_hit_x10000(days, calls)
+    d.today_cache = compute_cache_vs_avg(calls, start, now + 1, base_hit)
+    d
+}
+
+test "cache reuse never pairs separate sessions and measures from adjacent calls" {
+    let calls = Vec.new<CodexCallSample>()
+    let stamps: Vec<u64> = [10, 71, 133, 435, 2237, 2240, 2250, 2251]
+    let i: u64 = 0
+    while i < stamps.len() {
+        calls.push(CodexCallSample {
+            session_number: if i < 6 { 0 } else { 1 }, chat_number: 1, task_id: i + 1,
+            ts_sec: stamps[i], day_local: "2026-12-28", hour_local: 12,
+            model: "m", effort: if i == 5 { "low" } else { "high" },
+            variant_label: if i == 5 { "m · low" } else { "m · high" },
+            fresh_in: 1000, cache_read: 9000, out: 300, thinking: 100, visible: 200, total: 10300,
+            cache_writes: 0, known_price: true, cost_micro: 10000, uncached_micro: 34500,
+            rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+        })
+        i = i + 1
+    }
+    let bands = cache_after_breaks(calls.view_of())
+    assert bands.len() == 5
+    assert bands[0].calls == 1 && bands[1].calls == 2 && bands[2].calls == 1
+    assert bands[3].calls == 1 && bands[4].calls == 1
+    assert bands[0].fresh == 1000 && bands[0].cached == 9000
+    assert bands[1].fresh == 2000 && bands[1].cached == 18000
+}
+
+test "cache_vs_avg compares actual input spend against lifetime average" {
+    let c_good = CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 1, ts_sec: 1000, day_local: "2026-12-29", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 50000, cache_read: 950000, out: 1000, thinking: 500, visible: 500, total: 1001000,
+        cache_writes: 0, known_price: true, cost_micro: 307500, uncached_micro: 3015000,
+        rate_fresh_x10000: 30000, rate_cache_x10000: 1500, complete: true, user_linked: true,
+    }
+    let good = compute_cache_vs_avg([c_good.clone()], 500, 2000, 9000)
+    assert good.valid && !good.diff_neg && good.diff_abs_x10 == 50
+    assert good.saved_more && good.delta_usd_x10000 == 1425
+    let mut_bad = c_good.clone()
+    mut_bad.fresh_in = 150000
+    mut_bad.cache_read = 850000
+    let bad = compute_cache_vs_avg([mut_bad], 500, 2000, 9000)
+    assert bad.valid && bad.diff_neg && bad.diff_abs_x10 == 50
+    assert !bad.saved_more && bad.delta_usd_x10000 == 1425
+}
+
+test "cap comparison takes medians of the last ten compatible checks" {
+    let rows = Vec.new<CapRow>()
+    let i: u64 = 0
+    while i < 10 {
+        let value: u64 = if i == 0 { 900000 } else if i < 5 { 300000 } else { 400000 }
+        rows.push(CapRow {
+            window: "week", start: "2026-12-1${i} 00:00", end: "2026-12-1${i} 01:00",
+            points_x10000: 100000, cap_x10000: value, rate_id: "same",
+        })
+        i = i + 1
+    }
+    let cap = cap_comparison(rows.view_of(), "week")
+    assert cap.checks == 10
+    assert cap.prior == 300000 && cap.recent == 400000
+}

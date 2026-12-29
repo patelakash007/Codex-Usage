@@ -1,0 +1,125 @@
+namespace codex_usage
+
+// Daily rhythm, 28-day heatmap, and 7-day anchor weeks.
+
+fn build_rhythm_pattern(calls: [CodexCallSample]) -> (Vec<u64>, u64) {
+    let b12 = Vec.filled<u64>(12, 0)
+    let night: u64 = 0
+    let i: u64 = 0
+    while i < calls.len() {
+        let h = calls[i].hour_local % 24
+        let idx = h / 2
+        b12[idx] = b12[idx] + 1
+        if h >= 20 || h < 4 { night = night + 1 }
+        i = i + 1
+    }
+    let total = calls.len()
+    let night_pct = if total > 0 { (night * 100 + total / 2) / total } else { 0 }
+    (b12, night_pct)
+}
+
+fn build_heatmap_28d(drows: [DailyRow]) -> Vec<DayHeatCell> {
+    let out = Vec.new<DayHeatCell>()
+    let d_start = if drows.len() > 28 { drows.len() - 28 } else { 0 }
+    let max_tok: u64 = 0
+    let mi = d_start
+    while mi < drows.len() {
+        if drows[mi].total_tokens > max_tok { max_tok = drows[mi].total_tokens }
+        mi = mi + 1
+    }
+    let hi = d_start
+    while hi < drows.len() {
+        let dr = drows[hi]
+        let lvl: u64 = if dr.total_tokens == 0 { 0 }
+            else if max_tok == 0 { 1 }
+            else {
+                let p = (dr.total_tokens * 100) / max_tok
+                if p >= 75 { 4 } else if p >= 45 { 3 } else if p >= 15 { 2 } else { 1 }
+            }
+        out.push(DayHeatCell {
+            day: dr.day.clone(),
+            tokens: dr.total_tokens,
+            cost_x10000: dr.cost_x10000,
+            calls: dr.calls,
+            level: lvl,
+        })
+        hi = hi + 1
+    }
+    out
+}
+
+fn build_anchor_weeks(drows: [DailyRow]) -> Vec<AnchorWeek> {
+    let weeks = Vec.new<AnchorWeek>()
+    if drows.len() == 0 { return weeks }
+    let first_day = drows[0].day.clone()
+    let .Some(first_date) = (try std.time.parse_date(first_day)).ok() else { return weeks }
+    let first_num = std.time.days_from_civil(first_date)
+    let last_day = drows[drows.len() - 1].day.clone()
+    let .Some(last_date) = (try std.time.parse_date(last_day)).ok() else { return weeks }
+    let last_num = std.time.days_from_civil(last_date)
+    let total_days = if last_num >= first_num { (last_num - first_num).to_u64() + 1 } else { 1 }
+    let num_weeks = (total_days + 6) / 7
+
+    let w_idx: u64 = 0
+    while w_idx < num_weeks {
+        let w_start_num = first_num + (w_idx * 7).to_i64()
+        let w_end_num = w_start_num + 6
+        let w_start = std.time.format_date(std.time.civil_from_days(w_start_num))
+        let w_end = std.time.format_date(std.time.civil_from_days(w_end_num))
+        let calls: u64 = 0
+        let fresh: u64 = 0
+        let cache: u64 = 0
+        let toks: u64 = 0
+        let cost: u64 = 0
+        let saved: u64 = 0
+        let adays: u64 = 0
+        let di: u64 = 0
+        while di < drows.len() {
+            let r = drows[di]
+            if r.day.len() == 10 && r.day >= w_start && r.day <= w_end {
+                calls = calls + r.calls
+                fresh = fresh + r.fresh_in
+                cache = cache + r.cache_read
+                toks = toks + r.total_tokens
+                cost = cost + r.cost_x10000
+                saved = saved + r.cache_saved_x10000
+                if r.calls > 0 { adays = adays + 1 }
+            }
+            di = di + 1
+        }
+        weeks.push(AnchorWeek {
+            index: w_idx + 1,
+            start_day: w_start,
+            end_day: w_end,
+            calls: calls,
+            total_tokens: toks,
+            cost_x10000: cost,
+            cache_saved_x10000: saved,
+            cache_hit_x10: cache_hit_pct_x10(fresh, cache),
+            active_days: adays,
+            is_current: w_idx + 1 == num_weeks,
+        })
+        w_idx = w_idx + 1
+    }
+    weeks
+}
+
+test "rhythm buckets night calls and builds 7-day anchor weeks" {
+    let calls = Vec.new<CodexCallSample>()
+    calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 1, ts_sec: 1, day_local: "2026-12-27", hour_local: 21,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 10, cache_read: 90, out: 5, thinking: 1, visible: 4, total: 105,
+        cache_writes: 0, known_price: true, cost_micro: 1000, uncached_micro: 2000,
+        rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+    })
+    let (buckets, night) = build_rhythm_pattern(calls.view_of())
+    assert buckets[10] == 1 && night == 100
+    let rows: Vec<DailyRow> = [
+        DailyRow { day: "2026-12-27", rate: "r1", calls: 1, fresh_in: 10, cache_read: 90, out: 5, thinking: 1, visible: 4, total_tokens: 105, cost_x10000: 1000, cost_uncached_x10000: 2000, cost_fresh_x10000: 100, cost_cache_x10000: 200, cost_thinking_x10000: 10, cost_visible_x10000: 690, cache_saved_x10000: 1000, unpriced: 0 },
+    ]
+    let weeks = build_anchor_weeks(rows.view_of())
+    assert weeks.len() == 1 && weeks[0].calls == 1 && weeks[0].is_current
+    let heat = build_heatmap_28d(rows.view_of())
+    assert heat.len() == 1 && heat[0].level == 4
+}

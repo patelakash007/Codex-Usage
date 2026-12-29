@@ -1,0 +1,300 @@
+namespace codex_usage
+
+// Exact adaptive display formatters (no floats, half-up rounding).
+
+fn utf8_char_len(b: u8) -> u64 {
+    if b < 128 { 1 }
+    else if b >= 240 { 4 }
+    else if b >= 224 { 3 }
+    else if b >= 192 { 2 }
+    else { 1 }
+}
+
+fn fmt_pct_x10(v: u64) -> str {
+    if v >= 1000 {
+        let whole = (v + 5) / 10
+        return "${whole}%"
+    }
+    "${v / 10}.${v % 10}%"
+}
+
+fn fmt_commas(v: u64) -> str {
+    let raw = "${v}"
+    let n = raw.len()
+    if n <= 3 { return raw }
+    let out = ""
+    let i: u64 = 0
+    while i < n {
+        if i > 0 && (n - i) % 3 == 0 { out.push(",") }
+        let ch = raw.byte(i)
+        if ch == 48 { out.push("0") }
+        else if ch == 49 { out.push("1") }
+        else if ch == 50 { out.push("2") }
+        else if ch == 51 { out.push("3") }
+        else if ch == 52 { out.push("4") }
+        else if ch == 53 { out.push("5") }
+        else if ch == 54 { out.push("6") }
+        else if ch == 55 { out.push("7") }
+        else if ch == 56 { out.push("8") }
+        else if ch == 57 { out.push("9") }
+        i = i + 1
+    }
+    out
+}
+
+fn fmt_usd_x10000(v: u64) -> str {
+    let dollars = v / 10000
+    let frac = v % 10000
+    if dollars == 0 && frac > 0 && frac < 1000 {
+        let pad = if frac < 10 { "000" }
+            else if frac < 100 { "00" }
+            else { "0" }
+        "${dollars}.${pad}${frac}"
+    } else {
+        let cents = (frac + 50) / 100
+        let d2 = if cents >= 100 { dollars + 1 } else { dollars }
+        let c2 = if cents >= 100 { cents - 100 } else { cents }
+        let cpad = if c2 < 10 { "0" } else { "" }
+        "${fmt_commas(d2)}.${cpad}${c2}"
+    }
+}
+
+fn fmt_dollars_x10000(v: u64) -> str {
+    let out = "$"
+    out.push(fmt_usd_x10000(v))
+    out
+}
+
+fn fmt_frac_x10000(v: u64) -> str {
+    let whole = v / 10000
+    let frac = v % 10000
+    let pad = if frac < 10 { "000" }
+        else if frac < 100 { "00" }
+        else if frac < 1000 { "0" }
+        else { "" }
+    "${whole}.${pad}${frac}"
+}
+
+fn fmt_frac_x1e8(v: u64) -> str {
+    let whole = v / 100000000
+    let frac = v % 100000000
+    let raw = "${frac}"
+    let pad = ""
+    let i = raw.len()
+    while i < 8 {
+        pad.push("0")
+        i = i + 1
+    }
+    "${whole}.${pad}${raw}"
+}
+
+fn fmt_compact_u64(v: u64) -> str {
+    if v < 1000 { return "${v}" }
+    if v < 1000000 {
+        let tenths = (v + 50) / 100
+        if tenths >= 10000 { return "1.0M" }
+        return "${tenths / 10}.${tenths % 10}K"
+    }
+    if v < 1000000000 {
+        let tenths = (v + 50000) / 100000
+        if tenths >= 10000 { return "1.00B" }
+        return "${tenths / 10}.${tenths % 10}M"
+    }
+    let hundredths = (v + 5000000) / 10000000
+    let frac = hundredths % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    "${hundredths / 100}.${pad}${frac}B"
+}
+
+fn fmt_money_ui(v_x10000: u64) -> str {
+    let sym = "$"
+    if v_x10000 > 0 && v_x10000 < 500 {
+        let mills = (v_x10000 + 5) / 10
+        if mills == 0 { return "<${sym}0.001" }
+        if mills >= 50 { return "${sym}0.05" }
+        let pad = if mills < 10 { "00" } else if mills < 100 { "0" } else { "" }
+        return "${sym}0.${pad}${mills}"
+    }
+    if v_x10000 >= 1000000 {
+        let whole = (v_x10000 + 5000) / 10000
+        return "${sym}${fmt_commas(whole)}"
+    }
+    let cents = (v_x10000 + 50) / 100
+    if cents >= 10000 {
+        let whole = (cents + 50) / 100
+        return "${sym}${fmt_commas(whole)}"
+    }
+    let whole = cents / 100
+    let rem = cents % 100
+    let pad = if rem < 10 { "0" } else { "" }
+    "${sym}${fmt_commas(whole)}.${pad}${rem}"
+}
+
+fn fmt_count_ui(v: u64) -> str {
+    if v >= 10000 { fmt_compact_u64(v) } else { fmt_commas(v) }
+}
+
+fn fmt_ms_human(ms: u64) -> str {
+    if ms == 0 { return "—" }
+    if ms < 1000 { "${ms} ms" }
+    else {
+        let tenths = (ms + 50) / 100
+        "${tenths / 10}.${tenths % 10}s"
+    }
+}
+
+fn fmt_tps_x10(v: u64) -> str {
+    if v == 0 { return "—" }
+    if v >= 1000 {
+        let whole = (v + 5) / 10
+        return "${whole} tok/s"
+    }
+    "${v / 10}.${v % 10} tok/s"
+}
+
+fn fmt_x10_plain(v: u64) -> str {
+    "${v / 10}.${v % 10}"
+}
+
+fn delta_text(cur: u64, base: u64) -> str {
+    if base == 0 {
+        if cur > 0 { return "New activity" }
+        return "No activity"
+    }
+    let neg = cur < base
+    let diff = if neg { base - cur } else { cur - base }
+    let pct = pct_x10_ratio(diff, base)
+    if pct == 0 { return "Steady" }
+    let sign = if neg { "−" } else { "+" }
+    "${sign}${fmt_pct_x10(pct)}"
+}
+
+fn fmt_minutes(min: u64) -> str {
+    if min >= 120 {
+        let tenths = (min * 10 + 30) / 60
+        "${tenths / 10}.${tenths % 10}h"
+    } else {
+        "${min}m"
+    }
+}
+
+fn fmt_ms_long(ms: u64) -> str {
+    if ms == 0 { return "—" }
+    if ms < 59950 { return fmt_ms_human(ms) }
+    if ms < 600000 {
+        let total_sec = (ms + 500) / 1000
+        let mins = total_sec / 60
+        let secs = total_sec % 60
+        if mins >= 10 { return fmt_minutes(mins) }
+        if secs == 0 { return "${mins}m" }
+        return "${mins}m ${secs}s"
+    }
+    fmt_minutes((ms + 30000) / 60000)
+}
+
+fn fmt_hours_human(hours: u64) -> str {
+    if hours == 0 { return "<1h" }
+    if hours < 24 { return "${hours}h" }
+    let days = hours / 24
+    let rem = hours % 24
+    if rem == 0 { "${days}d" } else { "${days}d ${rem}h" }
+}
+
+fn fmt_x10000_plain(v: u64) -> str {
+    let whole = v / 10000
+    let frac = v % 10000
+    let pad = if frac < 10 { "000" }
+        else if frac < 100 { "00" }
+        else if frac < 1000 { "0" }
+        else { "" }
+    "${whole}.${pad}${frac}0000"
+}
+
+fn fmt_pct_x10_plain(v: u64) -> str {
+    "${v / 10}.${v % 10}000000"
+}
+
+// Convert percent x10,000 (e.g. 820000 = 82%) to a display percent x10.
+fn fmt_quota_pct_x10000(v: u64) -> str {
+    fmt_pct_x10((v + 500) / 1000)
+}
+
+// Fraction x1e8 -> plain percent string with one decimal (e.g. "82.0").
+fn fmt_used_pct_plain_x1e8(v: u64) -> str {
+    let pct = (v + 50000) / 100000
+    "${pct / 10}.${pct % 10}"
+}
+
+fn safe_label(s: str) -> bool {
+    if s.len() == 0 || s.len() > 100 { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+             c == 45 || c == 46 || c == 95 || c == 32 || c == 47 || c == 58 || c == 43 || c == 40 || c == 41) {
+            return false
+        }
+        i = i + 1
+    }
+    !s.starts_with("sk-") && !s.starts_with("ghp_")
+}
+
+fn clean_label(s: str, fallback: str) -> str {
+    if safe_label(s) { s.clone() } else { fallback.clone() }
+}
+
+fn digest_prefix(data: [u8], count: u64) -> str {
+    let sha = std.crypto.Sha256.new()
+    sha.update(data)
+    let digest = sha.finish()
+    let digits = "0123456789abcdef"
+    let result = ""
+    let i: u64 = 0
+    while i < count && i < 32 {
+        let v = digest[i].to_u64()
+        let hi = v / 16
+        let lo = v % 16
+        result.push(digits[hi..hi + 1])
+        result.push(digits[lo..lo + 1])
+        i = i + 1
+    }
+    result
+}
+
+test "fmt_compact_u64 and fmt_money_ui format cleanly with half-up rounding" {
+    assert fmt_compact_u64(0) == "0"
+    assert fmt_compact_u64(999) == "999"
+    assert fmt_compact_u64(1000) == "1.0K"
+    assert fmt_compact_u64(107427) == "107.4K"
+    assert fmt_compact_u64(999950) == "1.0M"
+    assert fmt_compact_u64(919253260) == "919.3M"
+    assert fmt_compact_u64(999950000) == "1.00B"
+    assert fmt_compact_u64(1050000000) == "1.05B"
+    assert fmt_compact_u64(1203705069) == "1.20B"
+    assert fmt_money_ui(0) == "$0.00"
+    assert fmt_money_ui(4) == "<$0.001"
+    assert fmt_money_ui(74) == "$0.007"
+    assert fmt_money_ui(499) == "$0.05"
+    assert fmt_money_ui(556) == "$0.06"
+    assert fmt_money_ui(900800) == "$90.08"
+    assert fmt_money_ui(1139600) == "$114"
+    assert fmt_money_ui(23832300) == "$2,383"
+    assert fmt_tps_x10(929) == "92.9 tok/s"
+    assert fmt_tps_x10(2346) == "235 tok/s"
+    assert fmt_pct_x10(944) == "94.4%"
+    assert fmt_pct_x10(1000) == "100%"
+    assert fmt_pct_x10(1735) == "174%"
+    assert fmt_ms_long(59960) == "1m"
+    assert fmt_ms_long(112000) == "1m 52s"
+    assert fmt_ms_long(1860000) == "31m"
+    assert fmt_hours_human(0) == "<1h"
+    assert fmt_hours_human(18) == "18h"
+    assert fmt_hours_human(113) == "4d 17h"
+    assert fmt_count_ui(9971) == "9,971"
+    assert fmt_count_ui(13251) == "13.3K"
+    assert fmt_quota_pct_x10000(820000) == "82.0%"
+    assert fmt_commas(1234567) == "1,234,567"
+    assert fmt_usd_x10000(1807383) == "180.74"
+    assert fmt_dollars_x10000(1807383) == "$180.74"
+    assert fmt_frac_x10000(8750) == "0.8750"
+}

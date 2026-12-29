@@ -1,0 +1,27 @@
+namespace codex_usage
+
+// Saves plan_history.csv, plan_breakdown.csv, account_daily.csv, and the
+// account-scope marker atomically, archiving on account switch.
+
+fn save_account_history(root: str, data: PlanData, now: std.time.Timestamp) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if data.scope == "" || (!data.changed && !data.daily_changed) { return }
+    if data.switched {
+        let archive = "${root}/archive/accounts/${now.ns}"
+        std.sys.Fs.make_dir_all(archive)?
+        let names: Vec<str> = ["plan_history.csv", "plan_breakdown.csv", "account_daily.csv", "quota_ratios.csv", "account_history.json"]
+        for name in names {
+            if read_text("${root}/${name}") is .Some(old) { atomic_text("${archive}/${name}", old)? }
+        }
+    }
+    if data.changed {
+        write_history("${root}/plan_history.csv", data.periods)?
+        write_history("${root}/plan_breakdown.csv", data.details)?
+    }
+    if data.daily_changed { write_history("${root}/account_daily.csv", data.daily)? }
+    if data.switched && !data.changed {
+        atomic_text("${root}/plan_history.csv", "window,plan,start,end,as_of,start_utc,end_utc,as_of_utc,status,used_pct,accounting_complete\n")?
+        atomic_text("${root}/plan_breakdown.csv", "window,plan,start,end,as_of,start_utc,end_utc,as_of_utc,status,dimension,category,points\n")?
+    }
+    if data.switched && !data.daily_changed { atomic_text("${root}/account_daily.csv", "day_utc,tokens\n")? }
+    atomic_text("${root}/.blood-account-scope", "${data.scope}\n")?
+}

@@ -1,0 +1,42 @@
+namespace codex_usage
+
+// Parses live `codex app-server` JSON replies using exact text helpers.
+
+fn account_value(reply: str, key: str) -> str {
+    if find_json_key_object(reply, "result") is .Some(result) {
+        return json_extract_string(result, key)
+    }
+    ""
+}
+
+fn meter_from_reply(reply: str) -> Meter {
+    let meter = empty_meter()
+    let result = find_json_key_object(reply, "result") ?? ""
+    if result == "" { return meter }
+    if find_json_key_object(result, "rateLimitsByLimitId") is .Some(groups) {
+        if find_json_key_object(groups, "codex") is .Some(c) {
+            meter = parse_meter_text(c)
+        }
+    }
+    if meter.short.is_none() && meter.week.is_none() {
+        if find_json_key_object(result, "rateLimits") is .Some(c) {
+            meter = parse_meter_text(c)
+        }
+    }
+    if find_json_key_object(result, "rateLimitResetCredits") is .Some(credits) {
+        if json_extract_u64(credits, "availableCount") is .Some(n) {
+            meter.reset_credits = .Some(n)
+        }
+    }
+    meter
+}
+
+test "live meter reply reads codex pool and reset credits exactly" {
+    let reply = "{\"id\":2,\"result\":{\"accountId\":\"acct\",\"rateLimitsByLimitId\":{\"codex\":{\"planType\":\"plus\",\"primary\":{\"usedPercent\":44,\"resetsAt\":1800000000,\"windowDurationMins\":10080},\"secondary\":{\"usedPercent\":25,\"resetsAt\":1799990000,\"windowDurationMins\":300}}},\"rateLimitResetCredits\":{\"availableCount\":2}}}"
+    let m = meter_from_reply(reply)
+    assert m.plan == "plus"
+    assert (m.short ?? Window { used_x1e8: 0, reset: 0, minutes: 0 }).used_x1e8 == 25000000
+    assert (m.week ?? Window { used_x1e8: 0, reset: 0, minutes: 0 }).used_x1e8 == 44000000
+    assert m.reset_credits == .Some(2)
+    assert account_value(reply, "accountId") == "acct"
+}

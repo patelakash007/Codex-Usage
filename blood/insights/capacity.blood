@@ -1,0 +1,75 @@
+namespace codex_usage
+
+// Single Codex pool capacity from measured cap intervals.
+
+fn build_pool_capacity(crows: [CapRow], hrows: [HistoryRow], weekly_demand_x10000: u64) -> PoolCapacity {
+    let caps_5h = Vec.new<u64>()
+    let caps_wk = Vec.new<u64>()
+    let i: u64 = 0
+    while i < crows.len() {
+        if crows[i].window == "short" {
+            if crows[i].cap_x10000 > 0 { caps_5h.push(crows[i].cap_x10000) }
+        } else if crows[i].window == "week" {
+            if crows[i].cap_x10000 > 0 { caps_wk.push(crows[i].cap_x10000) }
+        }
+        i = i + 1
+    }
+    let hits = std.Set.new<u64>()
+    let j: u64 = 0
+    while j < hrows.len() {
+        let r = hrows[j]
+        if r.week_used_x10000 >= 990000 && r.week_reset > 0 {
+            hits.insert(r.week_reset)
+        }
+        j = j + 1
+    }
+    let exhaustions = hits.len()
+    let s_wk = caps_wk.clone()
+    s_wk.sort()
+    let wk_p50 = median_u64(caps_wk)
+    let wk_min = if s_wk.len() > 0 { s_wk[0] } else { 0 }
+    let wk_max = if s_wk.len() > 0 { s_wk[s_wk.len() - 1] } else { 0 }
+    let c5_p50 = median_u64(caps_5h)
+    let demand_pct = if wk_p50 > 0 { (weekly_demand_x10000 * 100 + wk_p50 / 2) / wk_p50 } else { 0 }
+    let verdict = if s_wk.len() < 3 {
+        "Need more cap checks"
+    } else if exhaustions > 0 && demand_pct >= 80 {
+        "Frequently constrained"
+    } else if exhaustions > 0 || demand_pct >= 65 {
+        "Occasionally constrained"
+    } else {
+        "Comfortable at your pace"
+    }
+    PoolCapacity {
+        pool: "codex",
+        intervals: s_wk.len(),
+        cap_5h_p50_x10000: c5_p50,
+        cap_wk_p50_x10000: wk_p50,
+        cap_wk_min_x10000: wk_min,
+        cap_wk_max_x10000: wk_max,
+        weekly_demand_x10000: weekly_demand_x10000,
+        demand_pct: demand_pct,
+        exhaustions: exhaustions,
+        verdict: verdict,
+        live_5h_x10000: 0,
+        live_5h_pct: 0,
+        anchored: false,
+        month_mtd_x10000: 0,
+        month_cap_x10000: 0,
+        month_pct: 0,
+    }
+}
+
+test "capacity uses medians of compatible weekly caps" {
+    let rows = Vec.new<CapRow>()
+    rows.push(CapRow { window: "week", start: "a", end: "b", points_x10000: 100000, cap_x10000: 1000000, rate_id: "r" })
+    rows.push(CapRow { window: "week", start: "b", end: "c", points_x10000: 100000, cap_x10000: 1200000, rate_id: "r" })
+    rows.push(CapRow { window: "week", start: "c", end: "d", points_x10000: 100000, cap_x10000: 1100000, rate_id: "r" })
+    rows.push(CapRow { window: "short", start: "d", end: "e", points_x10000: 100000, cap_x10000: 250000, rate_id: "r" })
+    let cap = build_pool_capacity(rows.view_of(), [], 500000)
+    assert cap.intervals == 3
+    assert cap.cap_wk_p50_x10000 == 1100000
+    assert cap.cap_5h_p50_x10000 == 250000
+    assert cap.demand_pct == 45
+    assert cap.verdict == "Comfortable at your pace"
+}

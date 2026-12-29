@@ -1,0 +1,142 @@
+namespace codex_usage
+
+// Live Codex probes: `codex app-server` JSON-RPC, `codex --version`, and
+// the authenticated plan-limit history fetch (token never leaves memory).
+
+fn send_rpc(mut child: std.sys.IoChild, message: str) fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(message)
+    child.write_all(bytes.view_of())?
+}
+
+fn matching_reply(blob: str, id: u64) -> bool {
+    let bytes = std.bytes.of_str(blob)
+    let c = std.json.Cursor.new(bytes.view_of())
+    ((try c.opt_u64("id")).ok() ?? .None) == .Some(id)
+}
+
+fn receive_rpc(mut child: std.sys.IoChild, mut buffer: str, id: u64) -> str
+    needs { std.sys.Clock } fails { std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let budget: u64 = 16000000000
+    while buffer.len() < 4000000 {
+        if (try buffer.find("\n")).ok() is .Some(end) {
+            let line = buffer[0..end].clone()
+            buffer = buffer[end + 1..buffer.len()].clone()
+            if matching_reply(line, id) { return line }
+            continue
+        }
+        let elapsed = std.sys.Clock.now() - start
+        if elapsed >= budget { return "" }
+        let chunk = std.bytes.Bytes.new()
+        if child.read_stdout_within(mut chunk, budget - elapsed)? == 0 { return "" }
+        while !(try chunk.to_str()).is_ok() && chunk.len() < 4000000 {
+            let used = std.sys.Clock.now() - start
+            if used >= budget || child.read_stdout_within(mut chunk, budget - used)? == 0 { return "" }
+        }
+        buffer.push((try chunk.to_str()).ok() ?? "")
+    }
+    ""
+}
+
+fn header_value(text: str) -> bool {
+    if text.len() == 0 || text.len() > 16000 { return false }
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) < 33 || text.byte(i) > 126 { return false }
+        i = i + 1
+    }
+    true
+}
+
+fn fetch_plan_inner(mut child: std.sys.IoChild, headers: str) -> str
+    needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    send_rpc(mut child, headers)?
+    child.close_stdin()
+    let output = std.bytes.Bytes.new()
+    let begin = std.sys.Clock.now()
+    while output.len() <= 4000000 {
+        let elapsed = std.sys.Clock.now() - begin
+        if elapsed >= 16000000000 { return "" }
+        if child.read_stdout_within(mut output, 16000000000 - elapsed)? == 0 {
+            if output.len() > 4000000 { return "" }
+            return (try output.to_str()).ok() ?? ""
+        }
+    }
+    ""
+}
+
+fn fetch_plan(id: str, token: str) -> str needs { std.sys.Clock, std.sys.Process } {
+    if !header_value(id) || !header_value(token) { return "" }
+    let args: Vec<str> = [
+        "curl", "-q", "--silent", "--fail", "--proto", "=https",
+        "--max-time", "15", "--max-filesize", "4000000", "--header", "@-",
+        "https://chatgpt.com/backend-api/wham/usage/plan_limit_history?days=7",
+    ]
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false }
+    let .Some(child) = (try std.sys.spawn_io(std.sys.argv_command(args), options)).ok() else { return "" }
+    let headers = "Authorization: Bearer ${token}\nChatGPT-Account-Id: ${id}\nAccept: application/json\nUser-Agent: codex-usage-local/1.0\n"
+    let result = (try fetch_plan_inner(mut child, headers)).ok() ?? ""
+    child.abort()
+    result
+}
+
+fn query_live(mut child: std.sys.IoChild) -> Meter needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
+    let pending = ""
+    send_rpc(mut child, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"codex_usage_local\",\"version\":\"1.0\"}}}\n")?
+    if receive_rpc(mut child, mut pending, 1)? == "" { return empty_meter() }
+    send_rpc(mut child, "{\"method\":\"initialized\",\"params\":{}}\n")?
+    send_rpc(mut child, "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}\n")?
+    let reply = receive_rpc(mut child, mut pending, 2)?
+    let meter = meter_from_reply(reply)
+    let now = std.sys.Clock.wall()
+    let seconds = (now.ns / 1000000000).to_u64()
+    if meter.short is .Some(a) && meter.week is .Some(b) {
+        meter.live = a.reset > seconds && b.reset > seconds
+    }
+    meter.measured = local_stamp(now, "%Y-%m-%d %H:%M:%S")
+    let id = account_value(reply, "accountId")
+    if id == "" { return meter }
+    let scope = std.bytes.of_str("usage-v1:${id}")
+    meter.scope = digest_prefix(scope.view_of(), 10)
+    if (try send_rpc(mut child, "{\"id\":3,\"method\":\"account/usage/read\",\"params\":{}}\n")).is_ok() {
+        meter.usage_reply = (try receive_rpc(mut child, mut pending, 3)).ok() ?? ""
+    }
+    if (try send_rpc(mut child, "{\"id\":4,\"method\":\"getAuthStatus\",\"params\":{\"includeToken\":true,\"refreshToken\":false}}\n")).is_ok() {
+        let auth = (try receive_rpc(mut child, mut pending, 4)).ok() ?? ""
+        if account_value(auth, "authMethod") == "chatgpt" {
+            meter.plan_reply = fetch_plan(id, account_value(auth, "authToken"))
+        }
+    }
+    meter
+}
+
+fn live_meter() -> Meter needs { std.sys.Clock, std.sys.Process } {
+    let args: Vec<str> = ["codex", "app-server"]
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: false }
+    let .Some(child) = (try std.sys.spawn_io(std.sys.argv_command(args), options)).ok() else { return empty_meter() }
+    let result = (try query_live(mut child)).ok()
+    child.abort()
+    result ?? empty_meter()
+}
+
+fn exit_code_u64(status: std.sys.Exit) -> u64 {
+    match status {
+        .Code { code } => code.to_u64(),
+        .Signal { number } => 128 + number.to_u64(),
+        .Unknown => 1,
+    }
+}
+
+fn cli_version() -> str needs { std.sys.Process } {
+    let command = std.sys.argv_command(["codex", "--version"])
+    command.stdout = .Capture
+    command.stderr = .Null
+    command.timeout_ns = 5000000000
+    if (try std.sys.Process.run_status(command)).ok() is .Some(out) {
+        if exit_code_u64(out.status) == 0 {
+            let parts = out.stdout.trim().split(" ")
+            if parts.len() > 0 { return clean_label(parts[parts.len() - 1], "unknown") }
+        }
+    }
+    "unknown"
+}

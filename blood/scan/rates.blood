@@ -1,0 +1,151 @@
+namespace codex_usage
+
+// Exact integer parser for rates.json and per-call micro-USD pricing.
+
+@derive(Copy)
+pub struct RateMicro {
+    pub fresh_x10000: u64
+    pub cache_x10000: u64
+    pub out_x10000: u64
+}
+
+struct RateEntry {
+    name: str
+    long: bool
+    rate: RateMicro
+}
+
+pub struct RateBook {
+    pub threshold: u64
+    entries: Vec<RateEntry>,
+}
+
+fn parse_rate_triple(arr: str) -> Option<RateMicro> {
+    if arr.len() < 2 { return .None }
+    let inner = arr[1..arr.len() - 1].clone()
+    let parts = inner.split(",")
+    if parts.len() != 3 { return .None }
+    let .Some(fresh) = parse_scaled_u64(parts[0].trim(), 4) else { return .None }
+    let .Some(cache) = parse_scaled_u64(parts[1].trim(), 4) else { return .None }
+    let .Some(out) = parse_scaled_u64(parts[2].trim(), 4) else { return .None }
+    .Some(RateMicro { fresh_x10000: fresh, cache_x10000: cache, out_x10000: out })
+}
+
+fn parse_rate_entries(obj: str, long: bool) -> Vec<RateEntry> {
+    let entries = std.Vec.new<RateEntry>()
+    let bs = std.bytes.of_str(obj)
+    let n = bs.len()
+    let i: u64 = 0
+    while i < n {
+        if bs[i] == 34 {
+            let k = i + 1
+            while k < n && bs[k] != 34 { k = k + 1 }
+            if k < n {
+                let name = obj[i + 1..k].clone()
+                let j = k + 1
+                while j < n && bs[j] != 91 && bs[j] != 125 { j = j + 1 }
+                if j < n && bs[j] == 91 {
+                    let end = match_bracket(obj, j)
+                    if end > 0 {
+                        let arr = obj[j..end + 1].clone()
+                        if parse_rate_triple(arr) is .Some(rate) {
+                            entries.push(RateEntry { name, long, rate })
+                        }
+                        i = end + 1
+                        continue
+                    }
+                }
+                i = k + 1
+                continue
+            }
+        }
+        i = i + 1
+    }
+    entries
+}
+
+fn parse_rate_book(data: [u8]) -> RateBook {
+    let text = std.bytes.to_str(data) ?? ""
+    let threshold = json_extract_u64(text, "long_threshold") ?? 272000
+    let entries = std.Vec.new<RateEntry>()
+    if find_json_key_object(text, "models") is .Some(obj) {
+        let parsed = parse_rate_entries(obj, false)
+        let i: u64 = 0
+        while i < parsed.len() {
+            entries.push(parsed[i].clone())
+            i = i + 1
+        }
+    }
+    if find_json_key_object(text, "long_models") is .Some(obj) {
+        let parsed = parse_rate_entries(obj, true)
+        let i: u64 = 0
+        while i < parsed.len() {
+            entries.push(parsed[i].clone())
+            i = i + 1
+        }
+    }
+    RateBook { threshold, entries }
+}
+
+fn rate_for(book: RateBook, model: str, input_tokens: u64, cache_writes: u64) -> Option<RateMicro> {
+    if cache_writes > 0 { return .None }
+    let is_long = input_tokens > book.threshold
+    let i: u64 = 0
+    while i < book.entries.len() {
+        let e = book.entries[i]
+        if e.long == is_long && e.name == model { return .Some(e.rate) }
+        i = i + 1
+    }
+    .None
+}
+
+fn price_scan(mut scan: CodexScanData, book: RateBook) {
+    let i: u64 = 0
+    while i < scan.calls.len() {
+        let c = scan.calls[i].clone()
+        match rate_for(book, c.model, c.fresh_in + c.cache_read, c.cache_writes) {
+            .Some(r) => {
+                c.known_price = true
+                c.rate_fresh_x10000 = r.fresh_x10000
+                c.rate_cache_x10000 = r.cache_x10000
+                c.cost_micro = token_micro_usd(c.fresh_in, r.fresh_x10000)
+                    + token_micro_usd(c.cache_read, r.cache_x10000)
+                    + token_micro_usd(c.out, r.out_x10000)
+                c.uncached_micro = token_micro_usd(c.fresh_in + c.cache_read, r.fresh_x10000)
+                    + token_micro_usd(c.out, r.out_x10000)
+            }
+            .None => {
+                c.known_price = false
+                c.rate_fresh_x10000 = 0
+                c.rate_cache_x10000 = 0
+                c.cost_micro = 0
+                c.uncached_micro = 0
+            }
+        }
+        scan.calls[i] = c
+        i = i + 1
+    }
+}
+
+test "rate book uses exact integer prices and long tier above threshold" {
+    let rates = std.bytes.of_str("{\"long_threshold\":2000000,\"models\":{\"m\":[2,0.1,10]},\"long_models\":{\"m\":[4,0.2,15]}}")
+    let book = parse_rate_book(rates.view_of())
+    assert book.threshold == 2000000
+    let p = rate_for(book, "m", 100, 0) ?? RateMicro { fresh_x10000: 0, cache_x10000: 0, out_x10000: 0 }
+    let q = rate_for(book, "m", 2000001, 0) ?? RateMicro { fresh_x10000: 0, cache_x10000: 0, out_x10000: 0 }
+    assert p.fresh_x10000 == 20000 && q.fresh_x10000 == 40000
+    assert rate_for(book, "missing", 10, 0).is_none()
+    assert rate_for(book, "m", 10, 1).is_none()
+    // 1M fresh @ $2.00, 500k cache @ $0.10, 100k out @ $10.00 = $2.00 + $0.05 + $1.00 = $3.05
+    let scan = new_codex_scan()
+    scan.calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 1, ts_sec: 1, day_local: "2026-12-27", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 500000, cache_read: 500000, out: 100000, thinking: 10000, visible: 90000, total: 1100000,
+        cache_writes: 0, known_price: false, cost_micro: 0, uncached_micro: 0, rate_fresh_x10000: 0, rate_cache_x10000: 0,
+        complete: true, user_linked: true,
+    })
+    price_scan(mut scan, book)
+    assert scan.calls[0].known_price
+    assert scan.calls[0].cost_micro == 2050000
+}

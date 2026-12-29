@@ -1,0 +1,220 @@
+namespace codex_usage
+
+// Exact fixed-point analytics bundle for the five-tab Codex dashboard.
+
+pub struct ModelStat {
+    pub facts: VariantFacts
+    pub name: str
+    pub calls: u64
+    pub single_task_calls: u64
+    pub tasks: u64
+    pub fresh_in: u64
+    pub cache_read: u64
+    pub out: u64
+    pub thinking: u64
+    pub cost_x10000: u64
+    pub unpriced: u64
+    pub cache_hit_x10: u64
+    pub thinking_share_x10: u64
+    pub mean_cost_task_x10000: u64
+    pub task_dur_p50_ms: u64
+    pub cost_per_1m_x10000: u64
+    pub ttft_p50_ms: u64
+    pub tok_per_sec_x10: u64
+    pub tools_per_task_x10: u64
+}
+
+pub struct ToolCatStat {
+    pub category: str
+    pub count: u64
+    pub failures: u64
+    pub fail_x10: u64
+    pub median_ms: u64
+}
+
+pub struct PeriodSlice {
+    pub label: str
+    pub start_day: str
+    pub end_day: str
+    pub days: u64
+    pub calls: u64
+    pub tasks: u64
+    pub fresh_in: u64
+    pub cache_read: u64
+    pub out: u64
+    pub thinking: u64
+    pub visible: u64
+    pub total_tokens: u64
+    pub cost_x10000: u64
+    pub uncached_x10000: u64
+    pub cache_saved_x10000: u64
+    pub cache_hit_x10: u64
+    pub thinking_share_x10: u64
+    pub out_share_x10: u64
+    pub avg_tokens_task: u64
+    pub avg_cost_task_x10000: u64
+}
+
+pub struct MeterCycle {
+    pub start_label: str
+    pub end_label: str
+    pub elapsed_hours: u64
+    pub complete: bool
+    pub calls: u64
+    pub tasks: u64
+    pub total_tokens: u64
+    pub cost_x10000: u64
+    pub cache_hit_x10: u64
+    pub thinking_share_x10: u64
+    pub avg_cost_task_x10000: u64
+}
+
+pub struct MeterWeekPair {
+    pub has_pair: bool
+    pub matched_hours: u64
+    pub current: MeterCycle
+    pub prior_full: MeterCycle
+    pub prior_matched: MeterCycle
+    pub completed: Vec<MeterCycle>
+}
+
+pub struct BehaviorChangeRow {
+    pub prior_cost: u64
+    pub recent_cost: u64
+    pub model_name: str
+    pub prior_calls: u64
+    pub recent_calls: u64
+    pub matched_pct: u64
+    pub think_prior: u64
+    pub think_recent: u64
+    pub adj_think_delta_x10: u64
+    pub adj_think_neg: bool
+    pub think_from_zero: bool
+    pub ttft_prior: u64
+    pub ttft_recent: u64
+    pub adj_ttft_delta_x10: u64
+    pub adj_ttft_neg: bool
+    pub raw_out_prior: u64
+    pub raw_out_recent: u64
+    pub prompt_prior: u64
+    pub prompt_recent: u64
+    pub wall_prior_ms: u64
+    pub wall_recent_ms: u64
+    pub cache_prior_x10: u64
+    pub cache_recent_x10: u64
+    pub tps_prior_x10: u64
+    pub tps_recent_x10: u64
+    pub verdict: str
+}
+
+pub struct PeakBandStat {
+    pub label: str
+    pub hours_desc: str
+    pub calls: u64
+    pub ttft_p50_ms: u64
+    pub tps_p50_x10: u64
+    pub think_p50: u64
+}
+
+pub struct DayHeatCell {
+    pub day: str
+    pub tokens: u64
+    pub cost_x10000: u64
+    pub calls: u64
+    pub level: u64
+}
+
+pub struct AnchorWeek {
+    pub index: u64
+    pub start_day: str
+    pub end_day: str
+    pub calls: u64
+    pub total_tokens: u64
+    pub cost_x10000: u64
+    pub cache_saved_x10000: u64
+    pub cache_hit_x10: u64
+    pub active_days: u64
+    pub is_current: bool
+}
+
+pub struct PoolCapacity {
+    pub pool: str
+    pub intervals: u64
+    pub cap_5h_p50_x10000: u64
+    pub cap_wk_p50_x10000: u64
+    pub cap_wk_min_x10000: u64
+    pub cap_wk_max_x10000: u64
+    pub weekly_demand_x10000: u64
+    pub demand_pct: u64
+    pub exhaustions: u64
+    pub verdict: str
+    pub live_5h_x10000: u64
+    pub live_5h_pct: u64
+    pub anchored: bool
+    pub month_mtd_x10000: u64
+    pub month_cap_x10000: u64
+    pub month_pct: u64
+}
+
+pub struct TaskInsights {
+    pub tasks: u64
+    pub tasks_per_active_day_x10: u64
+    pub cost_max_x10000: u64
+    pub cost_max_day: str
+    pub failed_tasks: u64
+}
+
+@derive(Copy)
+pub struct SessionStats {
+    pub sessions: u64
+    pub median_session_sec: u64
+    pub current_streak: u64
+    pub effort_high_x10: u64
+    pub effort_medium_x10: u64
+    pub effort_low_x10: u64
+    pub effort_xhigh_x10: u64
+    pub effort_other_x10: u64
+}
+
+pub struct CodexInsightsBundle {
+    pub discoveries: Discoveries
+    pub has_scan: bool
+    pub scan_calls: u64
+    pub coverage_day: str
+    pub recent_7d: PeriodSlice
+    pub prior_7d: PeriodSlice
+    pub month_mtd: PeriodSlice
+    pub prev_month: PeriodSlice
+    pub lifetime: PeriodSlice
+    pub live_5h_tokens: u64
+    pub live_5h_stamp: str
+    pub all_variant_models: Vec<ModelStat>
+    pub meter_weeks: MeterWeekPair
+    pub behavior_rows: Vec<BehaviorChangeRow>
+    pub peak_bands: Vec<PeakBandStat>
+    pub heatmap_28d: Vec<DayHeatCell>
+    pub active_days: u64
+    pub longest_streak: u64
+    pub busiest_day: str
+    pub busiest_day_usd_x10000: u64
+    pub weekday_avg_usd_x10000: u64
+    pub weekend_avg_usd_x10000: u64
+    pub prompt_under_50k: u64
+    pub prompt_50k_100k: u64
+    pub prompt_100k_200k: u64
+    pub prompt_over_200k: u64
+    pub overall_tps_p50_x10: u64
+    pub compactions: u64
+    pub failed_calls: u64
+    pub total_tools: u64
+    pub total_tool_failures: u64
+    pub cap: PoolCapacity
+    pub anchor_weeks: Vec<AnchorWeek>
+    pub hour_12_calls: Vec<u64>
+    pub night_share_pct: u64
+    pub task_insights: TaskInsights
+    pub sessions: SessionStats
+    pub anomaly_days: Vec<DayHeatCell>
+    pub plan_name: str
+    pub reset_credits: u64
+}

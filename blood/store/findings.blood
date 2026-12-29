@@ -1,0 +1,111 @@
+namespace codex_usage
+
+// FINDINGS.md quick-status updater. Preserves everything below the marker and
+// fails closed when the marker is missing.
+
+struct FindingsInput {
+    existing: str
+    timestamp: str
+    version: str
+    live_ok: bool
+    meter: Meter
+    rows: u64
+    latest_calls: u64
+    latest_life_tokens: u64
+    latest_life_usd_x10000: u64
+    latest_unpriced: u64
+    overall_cache_hit_x10: u64
+    today_cache_note: str
+    prior_cost_x10000: u64
+    recent_cost_x10000: u64
+    delta_cost_neg: bool
+    delta_cost_abs_x10000: u64
+    cap_5h_x10000: u64
+    cap_wk_x10000: u64
+    quality: bool
+}
+
+struct FindingsResult {
+    ok: bool
+    content: str
+    error: str
+}
+
+fn regenerate_findings_md(inp: FindingsInput) -> FindingsResult {
+    let marker = "<!-- end automatic summary -->"
+    let tail = if inp.existing.len() == 0 {
+        "${marker}\n"
+    } else {
+        let pos_opt = (try inp.existing.find(marker)).ok()
+        match pos_opt {
+            .Some(pos) => inp.existing[pos..inp.existing.len()].clone(),
+            .None => {
+                return FindingsResult {
+                    ok: false,
+                    content: "",
+                    error: "FINDINGS.md is missing '${marker}'; refusing to overwrite to protect private notes.\n",
+                }
+            }
+        }
+    }
+    let status = if inp.live_ok { "Live account check" }
+        else if inp.meter.measured != "" { "Saved account check" }
+        else { "Account quota unavailable" }
+    let head = "# Codex · ${status}\n\n"
+    head.push("- Updated ${inp.timestamp} local · CLI ${inp.version} · ${fmt_commas(inp.rows)} saved quota readings\n")
+    head.push("- ${fmt_commas(inp.latest_calls)} AI calls · ${fmt_compact_u64(inp.latest_life_tokens)} tokens · ${fmt_pct_x10(inp.overall_cache_hit_x10)} input reused\n")
+    let priced = if inp.latest_unpriced > 0 {
+        " · priced only · ${inp.latest_unpriced} calls without a saved price"
+    } else { "" }
+    head.push("- API value ${fmt_dollars_x10000(inp.latest_life_usd_x10000)}${priced}\n")
+    if inp.meter.plan != "" && inp.meter.plan != "unknown" {
+        head.push("- Plan ${inp.meter.plan}\n")
+    }
+    if inp.meter.short is .Some(w) {
+        head.push("- Five-hour used ${fmt_quota_pct_x10000(w.used_x1e8 / 100)}\n")
+    }
+    if inp.meter.week is .Some(w) {
+        head.push("- Weekly used ${fmt_quota_pct_x10000(w.used_x1e8 / 100)}\n")
+    }
+    if !inp.quality { head.push("- Some usage records need review. Daily history is preserved.\n") }
+    let bsign = if inp.delta_cost_neg { "-" } else { "+" }
+    head.push("- What changed: 7-day API value ${fmt_dollars_x10000(inp.prior_cost_x10000)} -> ${fmt_dollars_x10000(inp.recent_cost_x10000)} (${bsign}${fmt_dollars_x10000(inp.delta_cost_abs_x10000)})\n")
+    let cap5 = if inp.cap_5h_x10000 > 0 { fmt_money_ui(inp.cap_5h_x10000) } else { "—" }
+    let capw = if inp.cap_wk_x10000 > 0 { fmt_money_ui(inp.cap_wk_x10000) } else { "—" }
+    head.push("- Cap reference (median): ${cap5}/5h · ${capw}/week\n")
+    if inp.today_cache_note != "" {
+        head.push("- Cache vs lifetime avg: ${inp.today_cache_note}\n")
+    }
+    head.push("\n## Usage by period\n\nNative Blood usage summary. [Dashboard](index.html) · [Guide](README.md)\n")
+    FindingsResult { ok: true, content: "${head}${tail}", error: "" }
+}
+
+test "findings updater preserves private notes and fails closed without marker" {
+    let md = "old\n<!-- end automatic summary -->\nPRIVATE NOTES\n"
+    let meter = Meter {
+        plan: "plus", short: .Some(Window { used_x1e8: 100000000, reset: 1000, minutes: 300 }),
+        week: .Some(Window { used_x1e8: 18000000, reset: 2000, minutes: 10080 }),
+        reset_credits: .None, live: true, measured: "2026-12-27 10:00:00", scope: "s", plan_reply: "", usage_reply: "",
+    }
+    let res = regenerate_findings_md(FindingsInput {
+        existing: md, timestamp: "2026-12-27 10:00:00", version: "0.179.0", live_ok: true, meter: meter.clone(),
+        rows: 5, latest_calls: 100, latest_life_tokens: 1000000, latest_life_usd_x10000: 100000,
+        latest_unpriced: 0, overall_cache_hit_x10: 900, today_cache_note: "today 91.0%, +1.0 pts vs avg",
+        prior_cost_x10000: 50000, recent_cost_x10000: 40000, delta_cost_neg: true, delta_cost_abs_x10000: 10000,
+        cap_5h_x10000: 300000, cap_wk_x10000: 1200000, quality: true,
+    })
+    assert res.ok
+    assert res.content.contains("PRIVATE NOTES")
+    assert res.content.contains("<!-- end automatic summary -->")
+    assert res.content.contains("7-day API value")
+    assert res.content.contains("Five-hour used 100%")
+    assert res.content.contains("Weekly used 18.0%")
+    assert !res.content.contains("Cache saved")
+    assert !res.content.contains("vs 0%")
+    assert !regenerate_findings_md(FindingsInput {
+        existing: "no marker here\n", timestamp: "t", version: "v", live_ok: false, meter,
+        rows: 1, latest_calls: 1, latest_life_tokens: 1, latest_life_usd_x10000: 1, latest_unpriced: 0,
+        overall_cache_hit_x10: 0, today_cache_note: "", prior_cost_x10000: 0, recent_cost_x10000: 0,
+        delta_cost_neg: false, delta_cost_abs_x10000: 0, cap_5h_x10000: 0, cap_wk_x10000: 0, quality: true,
+    }).ok
+}

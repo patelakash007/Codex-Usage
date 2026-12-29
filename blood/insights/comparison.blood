@@ -1,0 +1,235 @@
+namespace codex_usage
+
+// Single-model task attribution, cache reuse bands, and the weekly-only
+// "Practically unlimited" verdict.
+
+struct CompareTask {
+    day: str
+    output: u64
+    cost: u64
+    start: u64
+    finish: u64
+}
+
+@derive(Copy)
+pub struct TaskWindow {
+    pub tasks: u64
+    pub tools: u64
+    pub cost_micro: u64
+    pub duration_ms: u64
+}
+
+pub struct VariantFacts {
+    pub prior: TaskWindow
+    pub recent: TaskWindow
+    pub output_task: u64
+    pub reuse: Vec<ReuseBand>
+    pub tools: Vec<ToolCatStat>
+}
+
+fn empty_window() -> TaskWindow {
+    TaskWindow { tasks: 0, tools: 0, cost_micro: 0, duration_ms: 0 }
+}
+
+fn empty_facts() -> VariantFacts {
+    VariantFacts { prior: empty_window(), recent: empty_window(), output_task: 0, reuse: [], tools: [] }
+}
+
+// Observed cache lifetime from adjacent calls in the same session.
+fn reuse_window(bands: [ReuseBand]) -> str {
+    if bands.len() < 4 || bands[0].calls < 5 { return "—" }
+    let base = cache_hit_pct_x10(bands[0].fresh, bands[0].cached)
+    if base == 0 { return "—" }
+    let labels = ["&lt;1m", "1–5m", "5–30m", "30m+"]
+    let last: u64 = 0
+    let i: u64 = 1
+    while i < 4 {
+        if bands[i].calls >= 5 {
+            if cache_hit_pct_x10(bands[i].fresh, bands[i].cached) * 5 < base * 4 { break }
+            last = i
+        }
+        i = i + 1
+    }
+    labels[last].clone()
+}
+
+struct DaySpan {
+    prior: str
+    recent: str
+    end: str
+}
+
+fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [CodexTurnTiming], name: str, span: DaySpan) -> VariantFacts {
+    let owner = Map.new<u64, str>()
+    let mixed = std.Set.new<u64>()
+    let oi: u64 = 0
+    while oi < calls.len() {
+        let c = calls[oi]
+        if c.task_id > 0 {
+            let prev = owner.lookup(c.task_id) ?? ""
+            if prev == "" { owner.insert(c.task_id, c.variant_label.clone()) }
+            else if prev != c.variant_label { mixed.insert(c.task_id) }
+        }
+        oi = oi + 1
+    }
+
+    let tasks = Map.new<u64, CompareTask>()
+    let stats = empty_facts()
+    stats.reuse = cache_after_breaks([])
+    let i: u64 = 0
+    while i < calls.len() {
+        let c = calls[i]
+        if c.variant_label == name {
+            if i > 0 && calls[i - 1].variant_label == name {
+                add_reuse_sample(calls[i - 1], c, mut stats.reuse)
+            }
+            if c.task_id > 0 && !mixed.contains(c.task_id) && (owner.lookup(c.task_id) ?? "") == name {
+                let t = tasks.remove(c.task_id) ?? CompareTask {
+                    day: c.day_local.clone(), output: 0, cost: 0,
+                    start: c.ts_sec, finish: c.ts_sec,
+                }
+                if c.ts_sec > 0 {
+                    if t.start == 0 || c.ts_sec < t.start { t.start = c.ts_sec; t.day = c.day_local.clone() }
+                    if c.ts_sec > t.finish { t.finish = c.ts_sec }
+                }
+                t.cost = t.cost + c.cost_micro
+                t.output = t.output + c.out
+                tasks.insert(c.task_id, t)
+            }
+        }
+        i = i + 1
+    }
+
+    let windows = [empty_window(), empty_window()]
+    let durations = [Vec.new<u64>(), Vec.new<u64>()]
+    let total: u64 = 0
+    let n: u64 = 0
+    for id in tasks.keys_view() {
+        if tasks.get_view(id) is .Some(t) {
+            n = n + 1
+            total = total + t.output
+            if t.day >= span.prior && t.day <= span.end {
+                let w: u64 = if t.day < span.recent { 0 } else { 1 }
+                windows[w].tasks = windows[w].tasks + 1
+                windows[w].cost_micro = windows[w].cost_micro + t.cost
+            }
+        }
+    }
+    let actions = Vec.new<CodexToolSample>()
+    let ti: u64 = 0
+    while ti < tools.len() {
+        let tool = tools[ti]
+        if tool.turn_number > 0 && !mixed.contains(tool.turn_number) {
+            if tasks.get_view(tool.turn_number) is .Some(t) {
+                actions.push(tool.clone())
+                if t.day >= span.prior && t.day <= span.end {
+                    let w: u64 = if t.day < span.recent { 0 } else { 1 }
+                    windows[w].tools = windows[w].tools + 1
+                }
+            }
+        }
+        ti = ti + 1
+    }
+    let tu: u64 = 0
+    while tu < turns.len() {
+        let t = turns[tu]
+        if t.variant_label == name && !t.aborted && t.wall_ms > 0 && t.day_local >= span.prior && t.day_local <= span.end {
+            let w: u64 = if t.day_local < span.recent { 0 } else { 1 }
+            durations[w].push(t.wall_ms)
+        }
+        tu = tu + 1
+    }
+    let (cats, _errors) = build_tool_categories(actions.view_of())
+    stats.tools = cats
+    stats.output_task = rounded_mean(total, n)
+    windows[0].duration_ms = median_u64(durations[0].clone())
+    windows[1].duration_ms = median_u64(durations[1].clone())
+    stats.prior = windows[0]
+    stats.recent = windows[1]
+    stats
+}
+
+// Weekly limit only; requires the weekly fit plus at least four efficiency/response signals.
+fn weekly_fit(m: ModelStat, cap: PoolCapacity, demand: u64) -> str {
+    if m.calls < 50 || m.tasks < 10 || m.unpriced > 0 || cap.intervals < 3
+        || m.mean_cost_task_x10000 == 0 || cap.cap_wk_p50_x10000 == 0 || demand == 0
+        || m.ttft_p50_ms == 0 || m.tok_per_sec_x10 == 0 || m.task_dur_p50_ms == 0 { return "Est." }
+    let budget = cap.cap_wk_p50_x10000
+    if budget < m.mean_cost_task_x10000 * demand * 2 { return "✕ NO" }
+    let score: u64 = 0
+    if m.cache_hit_x10 >= 900 { score = score + 1 }
+    if m.fresh_in <= 50000 * m.calls && m.fresh_in + m.cache_read <= 200000 * m.calls { score = score + 1 }
+    let cost_call = rounded_mean(m.cost_x10000, m.calls)
+    let calls_per_task_x10 = rounded_mean(m.single_task_calls * 10, m.tasks)
+    if cost_call * demand * calls_per_task_x10 * 2 <= budget * 10 { score = score + 1 }
+    if m.thinking_share_x10 <= 500 { score = score + 1 }
+    if m.ttft_p50_ms <= 6500 && m.tok_per_sec_x10 >= 1000 { score = score + 1 }
+    if m.task_dur_p50_ms <= 60000 { score = score + 1 }
+    if score >= 4 { "✓ YES" } else { "✕ NO" }
+}
+
+test "cache window requires observations and stops at a measured fall" {
+    let high = ReuseBand { calls: 8, fresh: 10, cached: 90 }
+    let low = ReuseBand { calls: 8, fresh: 80, cached: 20 }
+    assert reuse_window([]) == "—"
+    assert reuse_window([high, high, low, high]) == "1–5m"
+    assert reuse_window([high, high, high, high]) == "30m+"
+}
+
+test "variant facts attribute single-model tasks and tools" {
+    let calls = Vec.new<CodexCallSample>()
+    calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 1, ts_sec: 10, day_local: "2026-12-28", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 1000, cache_read: 9000, out: 300, thinking: 100, visible: 200, total: 10300,
+        cache_writes: 0, known_price: true, cost_micro: 10000, uncached_micro: 34500,
+        rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+    })
+    calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 2, ts_sec: 20, day_local: "2026-12-28", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 1000, cache_read: 9000, out: 300, thinking: 100, visible: 200, total: 10300,
+        cache_writes: 0, known_price: true, cost_micro: 10000, uncached_micro: 34500,
+        rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+    })
+    calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 2, ts_sec: 25, day_local: "2026-12-28", hour_local: 12,
+        model: "m", effort: "low", variant_label: "m · low",
+        fresh_in: 1000, cache_read: 9000, out: 300, thinking: 100, visible: 200, total: 10300,
+        cache_writes: 0, known_price: true, cost_micro: 10000, uncached_micro: 34500,
+        rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+    })
+    let tools = Vec.new<CodexToolSample>()
+    tools.push(CodexToolSample { ts_sec: 11, day_local: "2026-12-28", turn_number: 1, variant_label: "m · high", category: "Terminal", duration_ms: 10, has_duration: true, failed: false })
+    tools.push(CodexToolSample { ts_sec: 12, day_local: "2026-12-28", turn_number: 2, variant_label: "m · high", category: "Read or search", duration_ms: 10, has_duration: true, failed: false })
+    let turns = Vec.new<CodexTurnTiming>()
+    turns.push(CodexTurnTiming { ts_sec: 10, day_local: "2026-12-28", hour_local: 12, variant_label: "m · high", turn_number: 1, ttft_ms: 500, wall_ms: 2000, aborted: false, has_error: false, input_tokens: 10000 })
+    let facts = variant_facts(calls.view_of(), tools.view_of(), turns.view_of(), "m · high", DaySpan { prior: "2026-12-15", recent: "2026-12-22", end: "2026-12-28" })
+    assert facts.recent.tasks == 1 && facts.recent.tools == 1
+    assert facts.output_task == 300 && facts.recent.duration_ms == 2000
+    assert facts.tools.len() == 1 && facts.tools[0].category == "Terminal"
+}
+
+test "weekly fit requires enough data and separates yes from no" {
+    let m = ModelStat {
+        facts: empty_facts(), name: "m · high",
+        calls: 60, single_task_calls: 60, tasks: 15, fresh_in: 1000000, cache_read: 9000000,
+        out: 100000, thinking: 40000, cost_x10000: 300000, unpriced: 0,
+        cache_hit_x10: 950, thinking_share_x10: 400,
+        mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000,
+        cost_per_1m_x10000: 3000, ttft_p50_ms: 1200, tok_per_sec_x10: 650,
+        tools_per_task_x10: 20,
+    }
+    let cap = PoolCapacity {
+        pool: "codex", intervals: 10, cap_5h_p50_x10000: 300000, cap_wk_p50_x10000: 1200000,
+        cap_wk_min_x10000: 1150000, cap_wk_max_x10000: 1220000, weekly_demand_x10000: 300000,
+        demand_pct: 25, exhaustions: 0, verdict: "Comfortable at your pace",
+        live_5h_x10000: 100000, live_5h_pct: 33, anchored: true,
+        month_mtd_x10000: 900000, month_cap_x10000: 5142857, month_pct: 18,
+    }
+    assert weekly_fit(m, cap, 400) == "✓ YES"
+    assert weekly_fit(m, cap, 501) == "✕ NO"
+    let mut_m = m.clone()
+    mut_m.tasks = 2
+    assert weekly_fit(mut_m, cap, 400) == "Est."
+}

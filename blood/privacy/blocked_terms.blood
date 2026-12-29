@@ -1,0 +1,84 @@
+namespace codex_usage
+
+// Case-insensitive blocker for private payment/secret terms in public output.
+
+fn fold_ascii_byte(b: u8) -> u8 {
+    if b >= 65 && b <= 90 { b + 32 } else { b }
+}
+
+fn match_ci_at(s: str, pos: u64, end: u64, needle: str) -> bool {
+    let nlen = needle.len()
+    if pos + nlen > end { return false }
+    let k: u64 = 0
+    while k < nlen {
+        if fold_ascii_byte(s.byte(pos + k)) != needle.byte(k) { return false }
+        k = k + 1
+    }
+    true
+}
+
+fn is_blocked_public_span(s: str, start: u64, end: u64) -> bool {
+    let terms: Vec<str> = [
+        "paid_inr", "paid-inr", "paid inr", "paid_usd", "paid-usd",
+        "inr/usd", "inr per usd", "usd_per_inr", "usd-per-inr", "usd/inr", "usd per inr",
+        "total_paid", "total paid", "rupee",
+        "bearer ", "sk-proj-", "ghp_",
+        "thread_id", "turn_id", "conversation_id", "session_id",
+        "@gmail.", "@outlook.",
+        "name=\"private-report\"", "manual bill period",
+        "private-note", "private_user_text", "private_tool_arguments",
+    ]
+    let i = start
+    while i < end {
+        let k: u64 = 0
+        while k < terms.len() {
+            if match_ci_at(s, i, end, terms[k]) { return true }
+            k = k + 1
+        }
+        // Word-bounded "rs." so prose like "headers.length" never trips it.
+        if fold_ascii_byte(s.byte(i)) == 114 && match_ci_at(s, i, end, "rs.") {
+            let prev_is_word = if i == start {
+                false
+            } else {
+                let pb = s.byte(i - 1)
+                (pb >= 48 && pb <= 57) || (pb >= 65 && pb <= 90) || (pb >= 97 && pb <= 122) || pb == 95
+            }
+            if !prev_is_word { return true }
+        }
+        // UTF-8 rupee sign U+20B9 (0xE2 0x82 0xB9).
+        if s.byte(i) == 226 && i + 3 <= end && s.byte(i + 1) == 130 && s.byte(i + 2) == 185 {
+            return true
+        }
+        i = i + 1
+    }
+    false
+}
+
+fn is_blocked_public_line(ln: str) -> bool {
+    is_blocked_public_span(ln, 0, ln.len())
+}
+
+test "blocked terms match all payment and secret forms case-insensitively" {
+    assert is_blocked_public_line("PAID_INR=1999")
+    assert is_blocked_public_line("flag --Paid-Inr 500")
+    assert is_blocked_public_line("amount paid INR today")
+    assert is_blocked_public_line("rate INR/USD=84")
+    assert is_blocked_public_line("Inr Per Usd estimate")
+    assert is_blocked_public_line("USD_PER_INR=0.012")
+    assert is_blocked_public_line("fx USD/inr")
+    assert is_blocked_public_line("TOTAL_PAID: 4200")
+    assert is_blocked_public_line("cost in RuPeE")
+    assert is_blocked_public_line("Rs. 1500")
+    assert is_blocked_public_line("Plan cost: ₹1999")
+    assert is_blocked_public_line("Authorization: Bearer abc")
+    assert is_blocked_public_line("sk-proj-123")
+    assert is_blocked_public_line("ghp_abc")
+    assert is_blocked_public_line("thread_id=abc")
+    assert is_blocked_public_line("user@Gmail.com")
+    assert is_blocked_public_line("name=\"private-report\"")
+    assert is_blocked_public_line("Manual bill period")
+    assert !is_blocked_public_line("")
+    assert !is_blocked_public_line("headers.length")
+    assert !is_blocked_public_line("2026-12-27,10,1.00,gpt-6.3-astra (high) · → $12.50")
+    assert !is_blocked_public_line("timestamp_local,cli_version,lifetime_api_usd")
+}

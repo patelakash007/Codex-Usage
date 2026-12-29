@@ -1,0 +1,253 @@
+namespace codex_usage
+
+// Orchestrates every insights pass into one CodexInsightsBundle.
+
+fn empty_codex_insights(cov_day: str, plan_name: str) -> CodexInsightsBundle {
+    CodexInsightsBundle {
+        discoveries: empty_discoveries(),
+        has_scan: false,
+        scan_calls: 0,
+        coverage_day: cov_day.clone(),
+        recent_7d: empty_period_slice("Last 7 days"),
+        prior_7d: empty_period_slice("Prior 7 days"),
+        month_mtd: empty_period_slice("This month"),
+        prev_month: empty_period_slice("Last month"),
+        lifetime: empty_period_slice("Lifetime"),
+        live_5h_tokens: 0,
+        live_5h_stamp: "",
+        all_variant_models: [],
+        meter_weeks: MeterWeekPair {
+            has_pair: false, matched_hours: 0,
+            current: empty_meter_cycle(), prior_full: empty_meter_cycle(),
+            prior_matched: empty_meter_cycle(), completed: [],
+        },
+        behavior_rows: [],
+        peak_bands: [],
+        heatmap_28d: [],
+        active_days: 0,
+        longest_streak: 0,
+        busiest_day: "",
+        busiest_day_usd_x10000: 0,
+        weekday_avg_usd_x10000: 0,
+        weekend_avg_usd_x10000: 0,
+        prompt_under_50k: 0,
+        prompt_50k_100k: 0,
+        prompt_100k_200k: 0,
+        prompt_over_200k: 0,
+        overall_tps_p50_x10: 0,
+        compactions: 0,
+        failed_calls: 0,
+        total_tools: 0,
+        total_tool_failures: 0,
+        cap: build_pool_capacity([], [], 0),
+        anchor_weeks: [],
+        hour_12_calls: Vec.filled<u64>(12, 0),
+        night_share_pct: 0,
+        task_insights: empty_task_insights(),
+        sessions: empty_session_stats(),
+        anomaly_days: [],
+        plan_name: plan_name.clone(),
+        reset_credits: 0,
+    }
+}
+
+fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], hrows: [HistoryRow], drows: [DailyRow], crows: [CapRow], now_sec: u64, today_str: str, plan_name: str) -> CodexInsightsBundle needs { std.sys.Clock } {
+    let calls = scan.calls.view_of()
+    let messages = scan.messages.view_of()
+    let turns = scan.turns.view_of()
+    let tools = scan.tools.view_of()
+
+    let cov_day = today_str.clone()
+    if cov_day.len() != 10 && drows.len() > 0 && drows[drows.len() - 1].day.len() == 10 {
+        cov_day = drows[drows.len() - 1].day.clone()
+    }
+    let .Some(cov_date) = (try std.time.parse_date(cov_day)).ok() else {
+        return empty_codex_insights(cov_day, plan_name)
+    }
+    let r7_start = std.time.format_date(std.time.add_days(cov_date, -6))
+    let p7_start = std.time.format_date(std.time.add_days(cov_date, -13))
+    let p7_end = std.time.format_date(std.time.add_days(cov_date, -7))
+    let mtd_start = "${cov_day[0..7]}-01"
+    let mtd_date = (try std.time.parse_date(mtd_start)).ok() ?? cov_date
+    let prev_m_end_date = std.time.add_days(mtd_date, -1)
+    let prev_m_end = std.time.format_date(prev_m_end_date)
+    let prev_m_start = "${prev_m_end[0..7]}-01"
+
+    let recent_7d = reconcile_slice_with_daily(slice_calls(calls, "Last 7 days", r7_start, cov_day, 7), drows)
+    let prior_7d = reconcile_slice_with_daily(slice_calls(calls, "Prior 7 days", p7_start, p7_end, 7), drows)
+    let month_mtd = reconcile_slice_with_daily(slice_calls(calls, "This month", mtd_start, cov_day, cov_date.day.to_u64()), drows)
+    let prev_month = reconcile_slice_with_daily(slice_calls(calls, "Last month", prev_m_start, prev_m_end, prev_m_end_date.day.to_u64()), drows)
+    let lifetime = reconcile_slice_with_daily(slice_calls(calls, "Lifetime", "", "", drows.len()), drows)
+
+    let short_reset: u64 = if hrows.len() > 0 { hrows[hrows.len() - 1].short_reset } else { 0 }
+    let (cut_5h, anchor_5h) = burst_cutoff_epoch(short_reset, now_sec)
+    let live_5h_tokens: u64 = 0
+    let live_5h_micro: u64 = 0
+
+    let p_u50: u64 = 0
+    let p_50_100: u64 = 0
+    let p_100_200: u64 = 0
+    let p_o200: u64 = 0
+    let ci: u64 = 0
+    while ci < calls.len() {
+        let c = calls[ci]
+        if c.ts_sec >= cut_5h && c.ts_sec <= now_sec {
+            live_5h_tokens = live_5h_tokens + c.total
+            live_5h_micro = live_5h_micro + c.cost_micro
+        }
+        let tot_in = c.fresh_in + c.cache_read
+        if tot_in < 50000 { p_u50 = p_u50 + 1 }
+        else if tot_in < 100000 { p_50_100 = p_50_100 + 1 }
+        else if tot_in < 200000 { p_100_200 = p_100_200 + 1 }
+        else { p_o200 = p_o200 + 1 }
+        ci = ci + 1
+    }
+    let live_5h_x = micro_to_x10000(live_5h_micro)
+
+    let all_tps = Vec.new<u64>()
+    let mi: u64 = 0
+    while mi < messages.len() {
+        let tps = call_tps_x10(messages[mi].content_tokens, messages[mi].gen_ms)
+        if tps > 0 { all_tps.push(tps) }
+        mi = mi + 1
+    }
+
+    let failed_turns = std.Set.new<u64>()
+    let ti: u64 = 0
+    while ti < turns.len() {
+        let t = turns[ti]
+        if t.turn_number > 0 && (t.aborted || t.has_error) { failed_turns.insert(t.turn_number) }
+        ti = ti + 1
+    }
+    let failed_calls: u64 = 0
+    ci = 0
+    while ci < calls.len() {
+        if calls[ci].task_id > 0 && failed_turns.contains(calls[ci].task_id) {
+            failed_calls = failed_calls + 1
+        }
+        ci = ci + 1
+    }
+
+    let total_tool_failures: u64 = 0
+    let tfi: u64 = 0
+    while tfi < tools.len() {
+        if tools[tfi].failed { total_tool_failures = total_tool_failures + 1 }
+        tfi = tfi + 1
+    }
+
+    let all_variant_models = build_model_stats(calls, tools, messages, turns)
+    let vi: u64 = 0
+    while vi < all_variant_models.len() {
+        let m = all_variant_models[vi].clone()
+        m.facts = variant_facts(calls, tools, turns, m.name, DaySpan {
+            prior: p7_start.clone(), recent: r7_start.clone(), end: cov_day.clone(),
+        })
+        all_variant_models[vi] = m
+        vi = vi + 1
+    }
+
+    let meter_weeks = build_meter_weeks(hrows, plan_rows, calls, now_sec)
+    let behavior_rows = build_behavior_changes(calls, messages, turns, p7_start, r7_start, cov_day)
+    let peak_bands = build_peak_bands(calls, messages, turns)
+
+    let cap = build_pool_capacity(crows, hrows, recent_7d.cost_x10000)
+    cap.live_5h_x10000 = live_5h_x
+    cap.live_5h_pct = if cap.cap_5h_p50_x10000 > 0 {
+        (live_5h_x * 100 + cap.cap_5h_p50_x10000 / 2) / cap.cap_5h_p50_x10000
+    } else { 0 }
+    cap.anchored = anchor_5h
+    let month_x = month_mtd.cost_x10000
+    let month_cap = (cap.cap_wk_p50_x10000 * days_in_month(cov_day) + 3) / 7
+    cap.month_mtd_x10000 = month_x
+    cap.month_cap_x10000 = month_cap
+    cap.month_pct = if month_cap > 0 { (month_x * 100 + month_cap / 2) / month_cap } else { 0 }
+
+    let anchor_weeks = build_anchor_weeks(drows)
+    let (hour_12_calls, night_share_pct) = build_rhythm_pattern(calls)
+    let heatmap_28d = build_heatmap_28d(drows)
+
+    let active_days: u64 = 0
+    let longest_streak: u64 = 0
+    let cur_streak: u64 = 0
+    let busiest_day = ""
+    let busiest_usd: u64 = 0
+    let wd_sum: u64 = 0
+    let wd_cnt: u64 = 0
+    let we_sum: u64 = 0
+    let we_cnt: u64 = 0
+    let di: u64 = 0
+    while di < drows.len() {
+        let dr = drows[di]
+        if dr.calls > 0 {
+            active_days = active_days + 1
+            cur_streak = cur_streak + 1
+            if cur_streak > longest_streak { longest_streak = cur_streak }
+            if dr.cost_x10000 > busiest_usd {
+                busiest_usd = dr.cost_x10000
+                busiest_day = dr.day.clone()
+            }
+        } else {
+            cur_streak = 0
+        }
+        if (try std.time.parse_date(dr.day)).ok() is .Some(dd) {
+            let is_we = match std.time.weekday(dd) {
+                .Sat => true,
+                .Sun => true,
+                _ => false,
+            }
+            if is_we { we_sum = we_sum + dr.cost_x10000; we_cnt = we_cnt + 1 }
+            else { wd_sum = wd_sum + dr.cost_x10000; wd_cnt = wd_cnt + 1 }
+        }
+        di = di + 1
+    }
+
+    let reset_credits: u64 = if hrows.len() > 0 && hrows[hrows.len() - 1].has_reset_credits {
+        hrows[hrows.len() - 1].reset_credits
+    } else { 0 }
+    let task_insights = build_task_insights(calls, turns, active_days)
+    let sessions = build_session_stats(calls, drows)
+    let anomaly_days = build_anomaly_days(drows)
+
+    CodexInsightsBundle {
+        discoveries: build_discoveries(calls, drows, hrows, crows, now_sec),
+        has_scan: calls.len() > 0,
+        scan_calls: calls.len(),
+        coverage_day: cov_day,
+        recent_7d: recent_7d,
+        prior_7d: prior_7d,
+        month_mtd: month_mtd,
+        prev_month: prev_month,
+        lifetime: lifetime,
+        live_5h_tokens: live_5h_tokens,
+        live_5h_stamp: fmt_epoch_short(now_sec),
+        all_variant_models: all_variant_models,
+        meter_weeks: meter_weeks,
+        behavior_rows: behavior_rows,
+        peak_bands: peak_bands,
+        heatmap_28d: heatmap_28d,
+        active_days: active_days,
+        longest_streak: longest_streak,
+        busiest_day: busiest_day,
+        busiest_day_usd_x10000: busiest_usd,
+        weekday_avg_usd_x10000: if wd_cnt > 0 { (wd_sum + wd_cnt / 2) / wd_cnt } else { 0 },
+        weekend_avg_usd_x10000: if we_cnt > 0 { (we_sum + we_cnt / 2) / we_cnt } else { 0 },
+        prompt_under_50k: p_u50,
+        prompt_50k_100k: p_50_100,
+        prompt_100k_200k: p_100_200,
+        prompt_over_200k: p_o200,
+        overall_tps_p50_x10: median_u64(all_tps),
+        compactions: scan.compactions,
+        failed_calls: failed_calls,
+        total_tools: tools.len(),
+        total_tool_failures: total_tool_failures,
+        cap: cap,
+        anchor_weeks: anchor_weeks,
+        hour_12_calls: hour_12_calls,
+        night_share_pct: night_share_pct,
+        task_insights: task_insights,
+        sessions: sessions,
+        anomaly_days: anomaly_days,
+        plan_name: plan_name.clone(),
+        reset_credits: reset_credits,
+    }
+}

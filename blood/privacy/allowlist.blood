@@ -1,0 +1,134 @@
+namespace codex_usage
+
+// Explicit per-file public CSV column allowlists (canonical order).
+
+fn history_allowlist() -> Vec<str> {
+    let cols = std.Vec.new<str>()
+    cols.push("timestamp")
+    cols.push("trigger")
+    cols.push("version")
+    cols.push("plan_as_of")
+    cols.push("rate_id")
+    cols.push("live")
+    cols.push("measured")
+    cols.push("quality")
+    cols.push("sessions")
+    cols.push("plan")
+    cols.push("short")
+    cols.push("short_reset")
+    cols.push("short_min")
+    cols.push("week")
+    cols.push("week_reset")
+    cols.push("week_min")
+    cols.push("reset_credits")
+    cols.push("local_5h_calls")
+    cols.push("local_5h_tokens")
+    cols.push("local_5h_cost")
+    cols.push("fresh_in")
+    cols.push("cache_read")
+    cols.push("out")
+    cols.push("thinking")
+    cols.push("visible")
+    cols.push("total")
+    cols.push("cost")
+    cols.push("cost_uncached")
+    cols.push("cost_fresh")
+    cols.push("cost_cache")
+    cols.push("cost_thinking")
+    cols.push("cost_visible")
+    cols.push("calls")
+    cols.push("cache_saved")
+    cols.push("cache_hit_pct")
+    cols.push("thinking_pct")
+    cols.push("unpriced")
+    cols
+}
+
+fn daily_allowlist() -> Vec<str> {
+    let cols = std.Vec.new<str>()
+    cols.push("day")
+    cols.push("rate")
+    cols.push("fresh_in")
+    cols.push("cache_read")
+    cols.push("out")
+    cols.push("thinking")
+    cols.push("visible")
+    cols.push("total")
+    cols.push("cost")
+    cols.push("cost_uncached")
+    cols.push("cost_fresh")
+    cols.push("cost_cache")
+    cols.push("cost_thinking")
+    cols.push("cost_visible")
+    cols.push("calls")
+    cols.push("cache_saved")
+    cols.push("cache_hit_pct")
+    cols.push("thinking_pct")
+    cols.push("unpriced")
+    cols
+}
+
+fn plan_allowlist() -> Vec<str> {
+    let cols = std.Vec.new<str>()
+    cols.push("window")
+    cols.push("plan")
+    cols.push("start")
+    cols.push("end")
+    cols.push("as_of")
+    cols.push("start_utc")
+    cols.push("end_utc")
+    cols.push("as_of_utc")
+    cols.push("status")
+    cols.push("used_pct")
+    cols.push("accounting_complete")
+    cols
+}
+
+fn allowlist_for_kind(kind: str) -> Vec<str> {
+    if kind == "history" || kind == "history.csv" {
+        history_allowlist()
+    } else if kind == "daily" || kind == "daily_history" || kind == "daily_history.csv" {
+        daily_allowlist()
+    } else if kind == "plan" || kind == "plan_history" || kind == "plan_history.csv" {
+        plan_allowlist()
+    } else {
+        std.Vec.new<str>()
+    }
+}
+
+fn trim_header_start(s: str, start: u64, end: u64) -> u64 {
+    let p = start
+    while p < end && (s.byte(p) == 32 || s.byte(p) == 9 || s.byte(p) == 13 || s.byte(p) == 34) { p = p + 1 }
+    p
+}
+
+fn trim_header_end(s: str, start: u64, end: u64) -> u64 {
+    let e = end
+    while e > start && (s.byte(e - 1) == 32 || s.byte(e - 1) == 9 || s.byte(e - 1) == 13 || s.byte(e - 1) == 34) {
+        e = e - 1
+    }
+    e
+}
+
+fn span_eq_str(s: str, start: u64, end: u64, lit: str) -> bool {
+    let llen = lit.len()
+    if end - start != llen { return false }
+    let k: u64 = 0
+    while k < llen {
+        if s.byte(start + k) != lit.byte(k) { return false }
+        k = k + 1
+    }
+    true
+}
+
+fn find_header_col(text: str, starts: Vec<u64>, ends: Vec<u64>, name: str) -> u64 {
+    let count = starts.len()
+    let i: u64 = 0
+    while i < count {
+        let s0 = trim_header_start(text, starts[i], ends[i])
+        let e0 = trim_header_end(text, s0, ends[i])
+        if span_eq_str(text, s0, e0, name) { return i }
+        i = i + 1
+    }
+    std.u64.MAX
+}

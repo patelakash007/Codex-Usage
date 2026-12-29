@@ -1,0 +1,435 @@
+namespace codex_usage
+
+// Single RFC-4180 CSV reader, exact fixed-point decimal parser, and HistoryData I/O.
+
+@derive(Copy)
+pub struct CsvField {
+    pub start: u64
+    pub end: u64
+    pub next: u64
+    pub row_end: bool
+    pub eof: bool
+}
+
+fn csv_skip_header(data: [u8]) -> u64 {
+    let n = data.len()
+    let i: u64 = 0
+    while i < n && data[i] != 10 { i = i + 1 }
+    if i < n { i + 1 } else { n }
+}
+
+fn csv_skip_blank_rows(data: [u8], pos: u64) -> u64 {
+    let n = data.len()
+    let p = pos
+    while p < n {
+        let j = p
+        let blank = true
+        while j < n && data[j] != 10 && blank {
+            let b = data[j]
+            if b != 32 && b != 9 && b != 13 { blank = false } else { j = j + 1 }
+        }
+        if !blank { return p }
+        p = if j < n { j + 1 } else { n }
+    }
+    n
+}
+
+fn csv_next_field(data: [u8], pos: u64) -> CsvField {
+    let n = data.len()
+    let i = pos
+    let in_quote = false
+    let done = false
+    let row_end = false
+    let eof = false
+    let next_pos = n
+
+    while i < n && !done {
+        let b = data[i]
+        if in_quote {
+            if b == 34 {
+                if i + 1 < n && data[i + 1] == 34 { i = i + 2 }
+                else { in_quote = false; i = i + 1 }
+            } else { i = i + 1 }
+        } else if b == 34 {
+            in_quote = true
+            i = i + 1
+        } else if b == 44 {
+            done = true
+            row_end = false
+            next_pos = i + 1
+        } else if b == 10 {
+            done = true
+            row_end = true
+            next_pos = i + 1
+        } else { i = i + 1 }
+    }
+
+    if !done {
+        row_end = true
+        eof = true
+        next_pos = n
+    }
+
+    let fstart = pos
+    let fend = i
+    if fend > fstart && data[fend - 1] == 13 { fend = fend - 1 }
+    if fend >= fstart + 2 && data[fstart] == 34 && data[fend - 1] == 34 {
+        fstart = fstart + 1
+        fend = fend - 1
+    }
+
+    CsvField { start: fstart, end: fend, next: next_pos, row_end, eof }
+}
+
+fn csv_field_str(data: [u8], start: u64, end: u64) -> str {
+    if end <= start { return "" }
+    let raw = std.bytes.to_str(data[start..end]) ?? ""
+    if raw.contains("\"\"") { raw.replace("\"\"", "\"") } else { raw }
+}
+
+// Exact scaled-integer decimal parser. Accepts "123", "1.2345", "1e-5", "1.25E-2".
+// Rejects negatives and trailing junk. Half-up rounds the final digit.
+fn parse_scaled_u64(raw: str, decimals: u64) -> Option<u64> {
+    let s = raw.trim()
+    let n = s.len()
+    if n == 0 { return .None }
+    let i: u64 = 0
+    let neg = false
+    if s.byte(0) == 45 { neg = true; i = 1 }
+    else if s.byte(0) == 43 { i = 1 }
+    let mant: u64 = 0
+    let sig: u64 = 0
+    let exp10: i64 = 0
+    let seen_dot = false
+    let has_digit = false
+    while i < n {
+        let b = s.byte(i)
+        if b >= 48 && b <= 57 {
+            has_digit = true
+            let d = (b - 48).to_u64()
+            if sig < 18 {
+                mant = mant * 10 + d
+                sig = sig + 1
+                if seen_dot { exp10 = exp10 - 1 }
+            } else if !seen_dot {
+                exp10 = exp10 + 1
+            }
+            i = i + 1
+        } else if b == 46 && !seen_dot {
+            seen_dot = true
+            i = i + 1
+        } else {
+            break
+        }
+    }
+    if !has_digit { return .None }
+    if i < n && (s.byte(i) == 101 || s.byte(i) == 69) {
+        i = i + 1
+        let e_neg = false
+        if i < n && s.byte(i) == 45 { e_neg = true; i = i + 1 }
+        else if i < n && s.byte(i) == 43 { i = i + 1 }
+        let e_has = false
+        let e_val: i64 = 0
+        while i < n && s.byte(i) >= 48 && s.byte(i) <= 57 {
+            e_has = true
+            if e_val < 1000 { e_val = e_val * 10 + (s.byte(i) - 48).to_i64() }
+            i = i + 1
+        }
+        if !e_has { return .None }
+        if e_neg { exp10 = exp10 - e_val } else { exp10 = exp10 + e_val }
+    }
+    if i < n { return .None }
+    if neg { return .None }
+    if mant == 0 { return .Some(0) }
+    let shift = exp10 + decimals.to_i64()
+    let val = mant
+    if shift > 0 {
+        let k: i64 = 0
+        while k < shift {
+            if val > std.u64.MAX / 10 { return .None }
+            val = val * 10
+            k = k + 1
+        }
+    } else if shift < 0 {
+        let div: u64 = 1
+        let k: i64 = 0
+        let neg_s = 0 - shift
+        while k < neg_s {
+            if div > std.u64.MAX / 10 { return .Some(0) }
+            div = div * 10
+            k = k + 1
+        }
+        val = (val + div / 2) / div
+    }
+    .Some(val)
+}
+
+fn csv_parse_u64(data: [u8], start: u64, end: u64) -> u64 {
+    parse_scaled_u64(csv_field_str(data, start, end), 0) ?? 0
+}
+
+fn csv_parse_usd_x10000(data: [u8], start: u64, end: u64) -> u64 {
+    parse_scaled_u64(csv_field_str(data, start, end), 4) ?? 0
+}
+
+fn read_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let value: Option<str> = try std.sys.Fs.read_text(path)
+    value
+}
+
+fn atomic_text(path: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(value)
+    std.sys.Fs.write_atomic(path, bytes.view_of())?
+}
+
+// ---------------------------------------------------------------------------
+// HistoryData: strict parsed table + canonical CSV serialization
+// ---------------------------------------------------------------------------
+
+pub struct HistoryData {
+    pub header: Vec<str>
+    pub rows: Vec<Vec<str>>
+    pub valid: bool
+}
+
+fn empty_history() -> HistoryData {
+    HistoryData { header: [], rows: [], valid: true }
+}
+
+fn csv_line(fields: [str]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < fields.len() {
+        if i > 0 { out.push(",") }
+        let field = fields[i]
+        if field.contains(",") || field.contains("\"") || field.contains("\n") || field.contains("\r") {
+            out.push("\"")
+            out.push(field.replace("\"", "\"\""))
+            out.push("\"")
+        } else { out.push(field) }
+        i = i + 1
+    }
+    out.push("\n")
+    out
+}
+
+fn column(header: [str], name: str) -> u64 {
+    let i: u64 = 0
+    while i < header.len() {
+        if header[i] == name { return i }
+        i = i + 1
+    }
+    header.len()
+}
+
+fn cell(row: [str], index: u64) -> str {
+    if index < row.len() { row[index].clone() } else { "" }
+}
+
+fn fields_row(header: [str], fields: Map<str, str>) -> Vec<str> {
+    let row = Vec.new<str>()
+    for name in header { row.push(fields.lookup(name) ?? "") }
+    row
+}
+
+fn parse_csv(text: str) -> Option<Vec<Vec<str>>> {
+    let bytes = std.bytes.of_str(text)
+    let n = bytes.len()
+    let rows = Vec.new<Vec<str>>()
+    let row = Vec.new<str>()
+    let field = std.bytes.Bytes.new()
+    let in_quote = false
+    let after_quote = false
+    let field_start = true
+    let row_started = false
+    let i: u64 = 0
+    while i < n {
+        let b = bytes[i]
+        if in_quote {
+            if b == 34 {
+                if i + 1 < n && bytes[i + 1] == 34 {
+                    field.push_byte(34)
+                    i = i + 2
+                } else {
+                    in_quote = false
+                    after_quote = true
+                    i = i + 1
+                }
+            } else {
+                field.push_byte(b)
+                i = i + 1
+            }
+            continue
+        }
+        if b == 34 {
+            if !field_start || after_quote { return .None }
+            in_quote = true
+            field_start = false
+            row_started = true
+            i = i + 1
+        } else if b == 44 || b == 10 || b == 13 {
+            let value = (try field.to_str()).ok()
+            match value {
+                .Some(s) => row.push(s),
+                .None => return .None,
+            }
+            field.clear()
+            field_start = true
+            after_quote = false
+            if b == 44 {
+                row_started = true
+            } else {
+                if b == 13 && i + 1 < n && bytes[i + 1] == 10 { i = i + 1 }
+                rows.push(row)
+                row = Vec.new<str>()
+                row_started = false
+            }
+            i = i + 1
+        } else {
+            if after_quote { return .None }
+            field.push_byte(b)
+            field_start = false
+            row_started = true
+            i = i + 1
+        }
+    }
+    if in_quote { return .None }
+    if row_started || row.len() > 0 || after_quote {
+        let value = (try field.to_str()).ok()
+        match value {
+            .Some(s) => row.push(s),
+            .None => return .None,
+        }
+        rows.push(row)
+    }
+    .Some(rows)
+}
+
+fn read_history(path: str) -> HistoryData needs { std.sys.Fs } {
+    let exists = (try std.sys.Fs.exists(path)).ok() ?? true
+    let content_opt: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(content) = content_opt else {
+        return HistoryData { header: [], rows: [], valid: !exists }
+    }
+    let .Some(parsed) = parse_csv(content) else {
+        return HistoryData { header: [], rows: [], valid: false }
+    }
+    if parsed.len() == 0 { return HistoryData { header: [], rows: [], valid: true } }
+    let header = parsed[0].clone()
+    let names = std.Set.new<str>()
+    for name in header {
+        if name == "" || !names.insert(name.clone()) {
+            return HistoryData { header: [], rows: [], valid: false }
+        }
+    }
+    let rows = Vec.new<Vec<str>>()
+    let i: u64 = 1
+    while i < parsed.len() {
+        if parsed[i].len() != header.len() { return HistoryData { header, rows, valid: false } }
+        rows.push(parsed[i].clone())
+        i = i + 1
+    }
+    HistoryData { header, rows, valid: true }
+}
+
+fn history_text(contents: HistoryData) -> str {
+    if contents.header.len() == 0 { return "" }
+    let out = csv_line(contents.header.view_of())
+    for row in contents.rows { out.push(csv_line(row.view_of())) }
+    out
+}
+
+fn write_history(path: str, contents: HistoryData) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = history_text(contents)
+    let bytes = std.bytes.of_str(text)
+    std.sys.Fs.write_atomic(path, bytes.view_of())?
+}
+
+fn append_history(mut data: HistoryData, fields: Map<str, str>) {
+    let before = data.header.len()
+    for k in fields.keys_view() {
+        if !data.header.contains(k) { data.header.push(k.clone()) }
+    }
+    let i: u64 = 0
+    while i < data.rows.len() {
+        let j = before
+        while j < data.header.len() {
+            data.rows[i].push("")
+            j = j + 1
+        }
+        i = i + 1
+    }
+    data.rows.push(fields_row(data.header.view_of(), fields))
+}
+
+fn upsert_row(mut data: HistoryData, fields: Map<str, str>, keys: [str]) {
+    let indexes = Vec.new<u64>()
+    for key in keys { indexes.push(column(data.header.view_of(), key)) }
+    let i: u64 = 0
+    while i < data.rows.len() {
+        let match_key = true
+        let j: u64 = 0
+        while j < keys.len() {
+            if cell(data.rows[i].view_of(), indexes[j]) != (fields.lookup(keys[j]) ?? "") {
+                match_key = false
+                break
+            }
+            j = j + 1
+        }
+        if match_key {
+            let updated = data.rows[i].clone()
+            j = 0
+            while j < data.header.len() {
+                if fields.lookup(data.header[j]) is .Some(value) { updated[j] = value }
+                j = j + 1
+            }
+            data.rows[i] = updated
+            return
+        }
+        i = i + 1
+    }
+    append_history(mut data, fields)
+}
+
+test "CSV scanner handles quoted commas, CRLF, and final EOF field" {
+    let raw = std.bytes.of_str("a,b,c\r\n   \t \r\n\"x,1\",\"y\",\"z_eof\"\r\n\t   \r")
+    let pos = csv_skip_blank_rows(raw.view_of(), csv_skip_header(raw.view_of()))
+    let f0 = csv_next_field(raw.view_of(), pos)
+    assert csv_field_str(raw.view_of(), f0.start, f0.end) == "x,1"
+    assert !f0.row_end
+    let f1 = csv_next_field(raw.view_of(), f0.next)
+    assert csv_field_str(raw.view_of(), f1.start, f1.end) == "y"
+    let f2 = csv_next_field(raw.view_of(), f1.next)
+    assert csv_field_str(raw.view_of(), f2.start, f2.end) == "z_eof"
+    assert f2.row_end
+    let after = csv_skip_blank_rows(raw.view_of(), f2.next)
+    assert after == raw.len()
+}
+
+test "parse_scaled_u64 handles decimals and scientific notation exactly" {
+    assert parse_scaled_u64("123456", 0) == .Some(123456)
+    assert parse_scaled_u64("1.99999", 4) == .Some(20000)
+    assert parse_scaled_u64("0.12345", 4) == .Some(1235)
+    assert parse_scaled_u64("1e-5", 8) == .Some(1000)
+    assert parse_scaled_u64("1.25E-2", 8) == .Some(1250000)
+    assert parse_scaled_u64("4e-9", 8) == .Some(0)
+    assert parse_scaled_u64("1e0", 8) == .Some(100000000)
+    assert parse_scaled_u64("-0.1", 8).is_none()
+    assert parse_scaled_u64("abc", 8).is_none()
+    assert parse_scaled_u64("12x", 8).is_none()
+}
+
+test "CSV round-trips quoted fields and rejects malformed quoting" {
+    let rows = parse_csv("one,two\r\n\"a,b\",\"line\n\"\"quote\"\"\"\r\nlast,")
+    match rows {
+        .Some(r) => {
+            assert r.len() == 3
+            assert r[1][0] == "a,b" && r[1][1] == "line\n\"quote\""
+            assert r[2].len() == 2 && r[2][1] == ""
+        }
+        .None => assert false,
+    }
+    assert parse_csv("\"unfinished").is_none()
+    assert parse_csv("\"a\"b,c").is_none()
+    match parse_csv("") { .Some(r) => assert r.len() == 0, .None => assert false }
+}

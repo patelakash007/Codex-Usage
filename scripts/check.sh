@@ -142,17 +142,32 @@ EOF
       priv_ok=0
     fi
   done
+  for rel in index.html examples/FINDINGS.md; do
+    if materialize_path "$rel" 0; then
+      for phrase in 'Five-hour used' 'Weekly used' 'Quota left' 'Cache saved' 'vs 0%' 'Compactions' 'Before cache'; do
+        if grep -qF "$phrase" "$MATERIALIZED_PATH"; then
+          fail "Banned public phrase '$phrase' found in $rel"
+          priv_ok=0
+        fi
+      done
+    fi
+  done
   if [ "$priv_ok" -eq 1 ]; then pass "Public files free of blocked private/payment terms"; fi
 }
 
 check_html_dashboard() {
   if ! materialize_path "index.html" 0 || [ ! -s "$MATERIALIZED_PATH" ]; then
     fail "index.html missing or empty"
-  elif grep -q '<script' "$MATERIALIZED_PATH"; then
-    fail "index.html must be zero-JS (found <script)"
-  else
-    pass "Zero-JS HTML dashboard check passed"
+    return 0
   fi
+  html_ok=1
+  for bad in '<script' '<table' '<details' 'Quota left' 'Cache saved' 'vs 0%' 'Compactions' 'Before cache'; do
+    if grep -qF "$bad" "$MATERIALIZED_PATH"; then
+      fail "index.html contains banned token: $bad"
+      html_ok=0
+    fi
+  done
+  if [ "$html_ok" -eq 1 ]; then pass "Zero-JS, table-free, quota-free HTML dashboard check passed"; fi
 }
 
 check_blood() {
@@ -170,9 +185,18 @@ check_blood() {
   blood_ok=1
   info "Running Blood checks with $blood_bin in blood/"
   if ! (cd "$ROOT/blood" && "$blood_bin" lint); then fail "Blood lint failed"; blood_ok=0; fi
+  dead_out=""
+  if ! dead_out="$(cd "$ROOT/blood" && "$blood_bin" lint --dead --entry codex_usage.main 2>&1)"; then
+    fail "Blood dead-code lint failed"
+    blood_ok=0
+  elif ! printf '%s\n' "$dead_out" | grep -q 'total: 0 dead'; then
+    fail "Blood dead-code lint found dead definitions"
+    printf '%s\n' "$dead_out" >&2
+    blood_ok=0
+  fi
   if ! (cd "$ROOT/blood" && "$blood_bin" check); then fail "Blood check failed"; blood_ok=0; fi
   if ! (cd "$ROOT/blood" && "$blood_bin" test --engine vm); then fail "Blood VM tests failed"; blood_ok=0; fi
-  if [ "$blood_ok" -eq 1 ]; then pass "Blood lint, check, and VM tests passed"; fi
+  if [ "$blood_ok" -eq 1 ]; then pass "Blood lint, dead-code, check, and VM tests passed"; fi
 }
 
 info "Running Codex-usage checks (mode: $MODE)"

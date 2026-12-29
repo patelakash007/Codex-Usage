@@ -1,0 +1,121 @@
+namespace codex_usage
+
+// Period slicers over scanned calls, reconciled with daily_history.csv.
+
+fn empty_period_slice(label: str) -> PeriodSlice {
+    PeriodSlice {
+        label: label.clone(),
+        start_day: "", end_day: "", days: 0, calls: 0, tasks: 0,
+        fresh_in: 0, cache_read: 0, out: 0, thinking: 0, visible: 0, total_tokens: 0,
+        cost_x10000: 0, uncached_x10000: 0, cache_saved_x10000: 0,
+        cache_hit_x10: 0, thinking_share_x10: 0, out_share_x10: 0,
+        avg_tokens_task: 0, avg_cost_task_x10000: 0,
+    }
+}
+
+fn slice_calls(calls: [CodexCallSample], label: str, start_day: str, end_day: str, days_span: u64) -> PeriodSlice {
+    let s = empty_period_slice(label)
+    s.start_day = start_day.clone()
+    s.end_day = end_day.clone()
+    s.days = days_span
+    let task_set = std.Set.new<u64>()
+    let cost_m: u64 = 0
+    let uncached_m: u64 = 0
+    let i: u64 = 0
+    while i < calls.len() {
+        let c = calls[i]
+        let ok = if start_day == "" && end_day == "" {
+            true
+        } else {
+            c.day_local.len() == 10 && c.day_local >= start_day && c.day_local <= end_day
+        }
+        if ok {
+            s.calls = s.calls + 1
+            if c.task_id > 0 { task_set.insert(c.task_id) }
+            s.fresh_in = s.fresh_in + c.fresh_in
+            s.cache_read = s.cache_read + c.cache_read
+            s.out = s.out + c.out
+            s.thinking = s.thinking + c.thinking
+            s.visible = s.visible + c.visible
+            s.total_tokens = s.total_tokens + c.total
+            cost_m = cost_m + c.cost_micro
+            uncached_m = uncached_m + c.uncached_micro
+        }
+        i = i + 1
+    }
+    s.tasks = task_set.len()
+    s.cost_x10000 = micro_to_x10000(cost_m)
+    s.uncached_x10000 = micro_to_x10000(uncached_m)
+    s.cache_saved_x10000 = if uncached_m > cost_m { micro_to_x10000(uncached_m - cost_m) } else { 0 }
+    s.cache_hit_x10 = cache_hit_pct_x10(s.fresh_in, s.cache_read)
+    s.thinking_share_x10 = pct_x10_ratio(s.thinking, s.out)
+    s.out_share_x10 = pct_x10_ratio(s.out, s.total_tokens)
+    if s.tasks > 0 {
+        s.avg_tokens_task = (s.total_tokens + s.tasks / 2) / s.tasks
+        s.avg_cost_task_x10000 = (s.cost_x10000 + s.tasks / 2) / s.tasks
+    }
+    s
+}
+
+fn reconcile_slice_with_daily(src: PeriodSlice, drows: [DailyRow]) -> PeriodSlice {
+    let s = src.clone()
+    let calls: u64 = 0
+    let fresh: u64 = 0
+    let cache: u64 = 0
+    let out_t: u64 = 0
+    let think: u64 = 0
+    let vis: u64 = 0
+    let total: u64 = 0
+    let cost: u64 = 0
+    let saved: u64 = 0
+    let i: u64 = 0
+    while i < drows.len() {
+        let r = drows[i]
+        let ok = if s.start_day == "" && s.end_day == "" {
+            true
+        } else {
+            r.day.len() == 10 && r.day >= s.start_day && r.day <= s.end_day
+        }
+        if ok {
+            calls = calls + r.calls
+            fresh = fresh + r.fresh_in
+            cache = cache + r.cache_read
+            let ov = if r.out > 0 { r.out }
+                else if r.total_tokens >= r.fresh_in + r.cache_read { r.total_tokens - r.fresh_in - r.cache_read }
+                else { 0 }
+            out_t = out_t + ov
+            think = think + r.thinking
+            vis = vis + (if r.visible > 0 { r.visible } else if ov >= r.thinking { ov - r.thinking } else { 0 })
+            total = total + r.total_tokens
+            cost = cost + r.cost_x10000
+            saved = saved + r.cache_saved_x10000
+        }
+        i = i + 1
+    }
+    if total > s.total_tokens || cost > s.cost_x10000 || calls > s.calls {
+        if calls > s.calls { s.calls = calls }
+        if total > s.total_tokens {
+            s.fresh_in = fresh
+            s.cache_read = cache
+            s.out = out_t
+            if think >= s.thinking {
+                s.thinking = think
+                s.visible = vis
+            } else if out_t >= s.thinking {
+                s.visible = out_t - s.thinking
+            }
+            s.total_tokens = total
+        }
+        if cost > s.cost_x10000 { s.cost_x10000 = cost }
+        if saved > s.cache_saved_x10000 { s.cache_saved_x10000 = saved }
+        s.uncached_x10000 = s.cost_x10000 + s.cache_saved_x10000
+        s.cache_hit_x10 = cache_hit_pct_x10(s.fresh_in, s.cache_read)
+        s.thinking_share_x10 = pct_x10_ratio(s.thinking, s.out)
+        s.out_share_x10 = pct_x10_ratio(s.out, s.total_tokens)
+        if s.tasks > 0 {
+            s.avg_tokens_task = (s.total_tokens + s.tasks / 2) / s.tasks
+            s.avg_cost_task_x10000 = (s.cost_x10000 + s.tasks / 2) / s.tasks
+        }
+    }
+    s
+}

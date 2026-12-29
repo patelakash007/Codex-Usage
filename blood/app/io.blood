@@ -1,0 +1,30 @@
+namespace codex_usage
+
+// App-level environment helpers and deterministic clock overrides.
+
+fn default_logs() -> str needs { std.sys.Env } {
+    let path = (try std.os.env("CODEX_HOME")).ok() ?? ""
+    if path != "" { return path }
+    let home = (try std.os.env("HOME")).ok() ?? ""
+    if home == "" { "" } else { "${home}/.codex" }
+}
+
+fn fail_with(message: str) needs { std.sys.Stdio, std.sys.Process } {
+    std.sys.Stdio.eprintln(message)
+    std.sys.Process.exit(1)
+}
+
+fn current_timestamp_local() -> str needs { std.sys.Env, std.sys.Clock } {
+    let env_now: str = (try std.os.env("CODEX_NOW")).ok() ?? ""
+    if env_now.trim().len() > 0 { return env_now.trim() }
+    local_stamp(std.sys.Clock.wall(), "%Y-%m-%d %H:%M:%S")
+}
+
+fn now_seconds() -> u64 needs { std.sys.Env, std.sys.Clock } {
+    let env_sec: str = (try std.os.env("CODEX_NOW_SEC")).ok() ?? ""
+    if env_sec.trim().len() > 0 {
+        if (try std.num.parse_u64(env_sec.trim())).ok() is .Some(v) { return v }
+    }
+    let wall = std.sys.Clock.wall()
+    (wall.ns / 1000000000).to_u64()
+}

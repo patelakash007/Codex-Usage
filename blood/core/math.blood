@@ -1,0 +1,88 @@
+namespace codex_usage
+
+// Exact fixed-point integer math shared by every analytics module.
+// Scales: micro-USD x1,000,000, USD x10,000, percent x10, quota fraction x1e8.
+
+fn rounded_mean(total: u64, count: u64) -> u64 {
+    if count == 0 { 0 } else { (total + count / 2) / count }
+}
+
+// Overflow-safe half-up (a * b) / den for large multi-year token/budget totals.
+fn mul_div_u64(a: u64, b: u64, den: u64) -> u64 {
+    if den == 0 || a == 0 || b == 0 { return 0 }
+    let x = if a >= b { a } else { b }
+    let y = if a >= b { b } else { a }
+    let q = x / den
+    let r = x % den
+    let tail = if r == 0 {
+        0
+    } else if r <= std.u64.MAX / y {
+        rounded_mean(r * y, den)
+    } else {
+        let r2 = r
+        let d2 = den
+        while r2 > std.u64.MAX / y && d2 >= 10 {
+            r2 = (r2 + 5) / 10
+            d2 = (d2 + 5) / 10
+        }
+        if d2 == 0 { 0 } else { rounded_mean(r2 * y, d2) }
+    }
+    q * y + tail
+}
+
+// Cache hit percentage scaled by 10 (e.g. 907 -> 90.7%).
+pub fn cache_hit_pct_x10(fresh_in: u64, cache_read: u64) -> u64 {
+    let total = fresh_in + cache_read
+    if total == 0 { return 0 }
+    (cache_read * 1000 + total / 2) / total
+}
+
+pub fn pct_x10_ratio(num: u64, den: u64) -> u64 {
+    if den == 0 { return 0 }
+    (num * 1000 + den / 2) / den
+}
+
+// Non-mutating exact integer median.
+pub fn median_u64(vals: Vec<u64>) -> u64 {
+    let n = vals.len()
+    if n == 0 { return 0 }
+    let s = vals.clone()
+    s.sort()
+    let mid = n / 2
+    if n % 2 == 1 { s[mid] } else { (s[mid - 1] + s[mid]) / 2 }
+}
+
+pub fn percentile_u64(vals: Vec<u64>, pct: u64) -> u64 {
+    let n = vals.len()
+    if n == 0 { return 0 }
+    let s = vals.clone()
+    s.sort()
+    let idx = (n * pct) / 100
+    if idx >= n { s[n - 1] } else { s[idx] }
+}
+
+// Streaming speed scaled by 10 (e.g. 929 -> 92.9 tok/s). Ignores tiny replies.
+pub fn call_tps_x10(out_toks: u64, gen_ms: u64) -> u64 {
+    if gen_ms < 50 || out_toks < 10 { return 0 }
+    let scaled = out_toks * 10000
+    (scaled + gen_ms / 2) / gen_ms
+}
+
+// Exact micro-USD for `tokens` at `rate_x10000_per_m` (USD per 1M tokens x10,000).
+pub fn token_micro_usd(tokens: u64, rate_x10000_per_m: u64) -> u64 {
+    let rate_micro = rate_x10000_per_m * 100
+    (tokens / 1000000) * rate_micro + ((tokens % 1000000) * rate_micro + 500000) / 1000000
+}
+
+pub fn micro_to_x10000(micro: u64) -> u64 {
+    (micro + 50) / 100
+}
+
+test "mul_div_u64 handles multi-year token totals without overflow" {
+    assert mul_div_u64(1200000, 1240000000, 4510000) == 329933481
+    assert mul_div_u64(1000000000, 100000000000, 500000000) == 200000000000
+    assert mul_div_u64(7, 9, 0) == 0
+    assert cache_hit_pct_x10(100, 900) == 900
+    assert call_tps_x10(100, 1000) == 1000
+    assert call_tps_x10(9, 1000) == 0
+}

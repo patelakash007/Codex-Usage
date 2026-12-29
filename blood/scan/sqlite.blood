@@ -1,0 +1,33 @@
+namespace codex_usage
+
+// Optional read-only cross-check against ~/.codex/state_5.sqlite.
+// Non-zero sqlite exits mark the scan partial instead of aborting.
+
+fn compare_index(home: str, mut scan: CodexScanData) needs { std.sys.Fs, std.sys.Process } {
+    let path = "${home}/state_5.sqlite"
+    if !((try std.sys.Fs.exists(path)).ok() ?? false) { return }
+    let sql = "SELECT id,tokens_used FROM threads WHERE originator IN ('codex-tui','codex_exec','codex_rc_termux');"
+    let command = std.sys.argv_command(["sqlite3", "-batch", "-bail", "-readonly", "-json", path, sql])
+    command.stdout = .Capture
+    command.timeout_ns = 5000000000
+    let response: Option<std.sys.Output> = try std.sys.Process.run_status(command)
+    let .Some(out) = response else {
+        scan.index_mismatches = 1
+        return
+    }
+    if out.status != (.Code { code: 0 }) {
+        scan.index_mismatches = 1
+        return
+    }
+    if out.stdout.trim() == "" { return }
+    let bytes = std.bytes.of_str(out.stdout)
+    let cursor = std.json.Cursor.new(bytes.view_of())
+    while (try cursor.next_elem()).ok() is .Some(.Some(row)) {
+        let id = optional_text(row, "id")
+        if scan.excluded.contains(id) { continue }
+        let indexed = (try row.opt_u64("tokens_used")).ok() ?? .None
+        if scan.session_totals.lookup(id) != indexed {
+            scan.index_mismatches = scan.index_mismatches + 1
+        }
+    }
+}

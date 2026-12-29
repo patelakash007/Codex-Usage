@@ -1,0 +1,57 @@
+namespace codex_usage
+
+fn tile(label: str, value: str, sub: str) -> str {
+    let tone = if label == "Codex CLI" { "orange" } else if label == "Plan" { "green" } else { "purple" }
+    "<div class='tile ${tone}'><span class='kicker'>${label}</span><b>${value}</b><small>${sub}</small></div>"
+}
+
+fn overview(ins: CodexInsightsBundle) -> str {
+    let life = ins.lifetime
+    let since = if ins.anchor_weeks.len() > 0 { day_label(ins.anchor_weeks[0].start_day) } else { "—" }
+    let html = "<div class='hero'>${planet()}<div class='kicker'>Lifetime tokens</div><div class='total'>${fmt_compact_u64(life.total_tokens)}</div><small>Since ${since} · ${ins.active_days} days active</small>"
+    let tasks = shown(fmt_count_ui(life.tasks), ins.has_scan)
+    html.push(trio(stat(fmt_money_ui(life.cost_x10000), "API value"), stat(tasks, "Tasks"), stat(fmt_count_ui(life.calls), "Calls")))
+    html.push("</div>")
+    if !ins.has_scan { html.push("<div class='band'>Saved history · Est.</div>") }
+
+    let mix = token_donut(life)
+    mix.push("<div class='sep'></div><div class='row'><h3>Output · ${fmt_compact_u64(life.out)}</h3><small>${fmt_pct_x10(life.out_share_x10)} of all</small></div>")
+    let thought = life.thinking_share_x10
+    let visible = pct_x10_ratio(life.visible, life.out)
+    mix.push("<div class='stack'><span style='background:var(--peach);flex:${visible}'></span><span style='background:var(--pink);flex:${thought}'></span></div>")
+    mix.push("<div class='row' style='margin-top:6px'><small>Visible ${fmt_pct_x10(visible)}</small><small>Thinking ${fmt_pct_x10(thought)}</small></div>")
+    html.push(card(Card { title: "Token mix", icon: "pie", badge: "All" }, mix))
+
+    let top = ""
+    let colors = ["violet", "teal", "peach"]
+    let i: u64 = 0
+    while i < ins.all_variant_models.len() && i < 3 {
+        let m = ins.all_variant_models[i]
+        let share = pct_x10_ratio(m.calls, life.calls)
+        top.push(bar(html_escape(m.name), fmt_pct_x10(share), share, colors[i]))
+        i = i + 1
+    }
+    if top != "" { html.push(card(Card { title: "Top models", icon: "Model", badge: "All · calls" }, top)) }
+
+    let c = ins.discoveries.today_cache
+    if c.valid {
+        let pts = if c.diff_abs_x10 == 0 { "" } else if c.diff_neg { "−" } else { "+" }
+        let delta = if c.delta_usd_x10000 == 0 { "" } else if c.saved_more { "−" } else { "+" }
+        let cost = shown("${delta}${fmt_money_ui(c.delta_usd_x10000)}", !c.has_unpriced)
+        let content = "<div class='two'>${pair("Hit rate", fmt_pct_x10(c.baseline_x10), fmt_pct_x10(c.hit_x10), c.baseline_x10, c.hit_x10)}${stat(cost, "${pts}${fmt_x10_plain(c.diff_abs_x10)} pts · vs avg")}</div>"
+        html.push(card(Card { title: "Cache", icon: "bolt", badge: "All → Today" }, content))
+    }
+
+    let summary = "<div class='quad'>"
+    summary.push(tile("Me", shown(fmt_x10_plain(ins.task_insights.tasks_per_active_day_x10), ins.has_scan), "Tasks / active day"))
+    summary.push(tile("Plan", shown(fmt_money_ui(life.avg_cost_task_x10000), life.tasks > 0), "API value / task"))
+    summary.push(tile("Codex CLI", speed(ins.overall_tps_p50_x10), "tok/s · median"))
+    let plan_lbl = if ins.plan_name == "" { "—" } else { html_escape(ins.plan_name) }
+    let share7 = pct_x10_ratio(ins.recent_7d.total_tokens, life.total_tokens)
+    summary.push(tile("OpenAI", plan_lbl, "${fmt_pct_x10(share7)} · 7d share"))
+    summary.push("</div>")
+    let cost_share = pct_x10_ratio(ins.recent_7d.cost_x10000, life.cost_x10000)
+    summary.push(bar("7d · ${fmt_money_ui(ins.recent_7d.cost_x10000)}", "${fmt_pct_x10(cost_share)} of All", cost_share, "teal"))
+    html.push(card(Card { title: "At a glance", icon: "spark", badge: "All" }, summary))
+    html
+}

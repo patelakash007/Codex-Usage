@@ -1,0 +1,215 @@
+namespace codex_usage
+
+// Per-variant aggregation: every model + effort, single-model task attribution,
+// AgentMessage streaming speed, task_complete TTFT/duration, and tool usage.
+
+struct ModelAccum {
+    name: str
+    calls: u64
+    fresh_in: u64
+    cache_read: u64
+    out: u64
+    thinking: u64
+    total_tokens: u64
+    cost_micro: u64
+    unpriced: u64
+}
+
+fn new_model_accum(key: str) -> ModelAccum {
+    ModelAccum {
+        name: key.clone(),
+        calls: 0, fresh_in: 0, cache_read: 0, out: 0, thinking: 0,
+        total_tokens: 0, cost_micro: 0, unpriced: 0,
+    }
+}
+
+struct TaskCostRec {
+    model_key: str
+    mixed: bool
+    calls: u64
+    cost_micro: u64
+    tool_calls: u64
+}
+
+fn push_median_map(mut m: Map<str, Vec<u64>>, key: str, value: u64) {
+    let v = m.remove(key) ?? Vec.new<u64>()
+    v.push(value)
+    m.insert(key.clone(), v)
+}
+
+fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], messages: [CodexMessageSpeed], turns: [CodexTurnTiming]) -> Vec<ModelStat> {
+    let task_tools = Map.new<u64, u64>()
+    let ti: u64 = 0
+    while ti < tools.len() {
+        let t = tools[ti]
+        if t.turn_number > 0 {
+            task_tools.insert(t.turn_number, (task_tools.lookup(t.turn_number) ?? 0) + 1)
+        }
+        ti = ti + 1
+    }
+
+    let accs = Map.new<str, ModelAccum>()
+    let task_map = Map.new<u64, TaskCostRec>()
+    let i: u64 = 0
+    while i < calls.len() {
+        let c = calls[i]
+        let key = c.variant_label.clone()
+        let acc = accs.remove(key) ?? new_model_accum(key)
+        acc.calls = acc.calls + 1
+        acc.fresh_in = acc.fresh_in + c.fresh_in
+        acc.cache_read = acc.cache_read + c.cache_read
+        acc.out = acc.out + c.out
+        acc.thinking = acc.thinking + c.thinking
+        acc.total_tokens = acc.total_tokens + c.total
+        acc.cost_micro = acc.cost_micro + c.cost_micro
+        if !c.known_price { acc.unpriced = acc.unpriced + 1 }
+        accs.insert(key.clone(), acc)
+
+        if c.task_id > 0 {
+            let rec = task_map.remove(c.task_id) ?? TaskCostRec {
+                model_key: key.clone(),
+                mixed: false, calls: 0, cost_micro: 0,
+                tool_calls: task_tools.lookup(c.task_id) ?? 0,
+            }
+            if rec.model_key != key { rec.mixed = true }
+            rec.calls = rec.calls + 1
+            rec.cost_micro = rec.cost_micro + c.cost_micro
+            task_map.insert(c.task_id, rec)
+        }
+        i = i + 1
+    }
+
+    let task_calls = Map.new<str, u64>()
+    let task_counts = Map.new<str, u64>()
+    let task_cost_sums = Map.new<str, u64>()
+    let model_tools = Map.new<str, u64>()
+    for tid in task_map.keys_view() {
+        if task_map.get_view(tid) is .Some(tr) {
+            if !tr.mixed {
+                let mk = tr.model_key.clone()
+                task_calls.insert(mk.clone(), (task_calls.lookup(mk) ?? 0) + tr.calls)
+                task_counts.insert(mk.clone(), (task_counts.lookup(mk) ?? 0) + 1)
+                task_cost_sums.insert(mk.clone(), (task_cost_sums.lookup(mk) ?? 0) + tr.cost_micro)
+                model_tools.insert(mk.clone(), (model_tools.lookup(mk) ?? 0) + tr.tool_calls)
+            }
+        }
+    }
+
+    let m_tps = Map.new<str, Vec<u64>>()
+    let mi: u64 = 0
+    while mi < messages.len() {
+        let m = messages[mi]
+        let tps = call_tps_x10(m.content_tokens, m.gen_ms)
+        if tps > 0 { push_median_map(mut m_tps, m.variant_label, tps) }
+        mi = mi + 1
+    }
+    let m_ttft = Map.new<str, Vec<u64>>()
+    let m_wall = Map.new<str, Vec<u64>>()
+    let tu: u64 = 0
+    while tu < turns.len() {
+        let t = turns[tu]
+        if !t.aborted {
+            if t.ttft_ms > 0 { push_median_map(mut m_ttft, t.variant_label, t.ttft_ms) }
+            if t.wall_ms > 0 { push_median_map(mut m_wall, t.variant_label, t.wall_ms) }
+        }
+        tu = tu + 1
+    }
+
+    let raw_list = Vec.new<ModelStat>()
+    for mk in accs.keys_view() {
+        if accs.get_view(mk) is .Some(a) {
+            let tasks = task_counts.lookup(mk) ?? 0
+            let mean_task_cost = if tasks > 0 { rounded_mean(task_cost_sums.lookup(mk) ?? 0, tasks * 100) } else { 0 }
+            let m_tools = model_tools.lookup(mk) ?? 0
+            let cost_x = micro_to_x10000(a.cost_micro)
+            let cost_1m = if a.total_tokens > 0 {
+                (a.cost_micro * 10000 + a.total_tokens / 2) / a.total_tokens
+            } else { 0 }
+            let ttfts = m_ttft.lookup(mk) ?? Vec.new<u64>()
+            let walls = m_wall.lookup(mk) ?? Vec.new<u64>()
+            let tps_vals = m_tps.lookup(mk) ?? Vec.new<u64>()
+            raw_list.push(ModelStat {
+                facts: empty_facts(),
+                name: a.name.clone(),
+                calls: a.calls,
+                single_task_calls: task_calls.lookup(mk) ?? 0,
+                tasks: tasks,
+                fresh_in: a.fresh_in,
+                cache_read: a.cache_read,
+                out: a.out,
+                thinking: a.thinking,
+                cost_x10000: cost_x,
+                unpriced: a.unpriced,
+                cache_hit_x10: cache_hit_pct_x10(a.fresh_in, a.cache_read),
+                thinking_share_x10: pct_x10_ratio(a.thinking, a.out),
+                mean_cost_task_x10000: mean_task_cost,
+                task_dur_p50_ms: median_u64(walls),
+                cost_per_1m_x10000: cost_1m,
+                ttft_p50_ms: median_u64(ttfts),
+                tok_per_sec_x10: median_u64(tps_vals),
+                tools_per_task_x10: if tasks > 0 { (m_tools * 10 + tasks / 2) / tasks } else { 0 },
+            })
+        }
+    }
+
+    let sorted = Vec.new<ModelStat>()
+    let used = Vec.filled<bool>(raw_list.len(), false)
+    let k: u64 = 0
+    while k < raw_list.len() {
+        let best: u64 = std.u64.MAX
+        let j: u64 = 0
+        while j < raw_list.len() {
+            if !used[j] {
+                if best == std.u64.MAX || raw_list[j].calls > raw_list[best].calls
+                    || (raw_list[j].calls == raw_list[best].calls && raw_list[j].name < raw_list[best].name) {
+                    best = j
+                }
+            }
+            j = j + 1
+        }
+        if best != std.u64.MAX {
+            used[best] = true
+            sorted.push(raw_list[best].clone())
+        }
+        k = k + 1
+    }
+    sorted
+}
+
+test "model stats exclude mixed tasks and read speed from messages" {
+    let calls = Vec.new<CodexCallSample>()
+    calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 1, ts_sec: 10, day_local: "2026-12-28", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 1000, cache_read: 9000, out: 300, thinking: 100, visible: 200, total: 10300,
+        cache_writes: 0, known_price: true, cost_micro: 10000, uncached_micro: 34500,
+        rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+    })
+    calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 2, ts_sec: 20, day_local: "2026-12-28", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 1000, cache_read: 9000, out: 300, thinking: 100, visible: 200, total: 10300,
+        cache_writes: 0, known_price: true, cost_micro: 10000, uncached_micro: 34500,
+        rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+    })
+    calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 2, ts_sec: 25, day_local: "2026-12-28", hour_local: 12,
+        model: "m", effort: "low", variant_label: "m · low",
+        fresh_in: 1000, cache_read: 9000, out: 300, thinking: 100, visible: 200, total: 10300,
+        cache_writes: 0, known_price: true, cost_micro: 10000, uncached_micro: 34500,
+        rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
+    })
+    let tools = Vec.new<CodexToolSample>()
+    tools.push(CodexToolSample { ts_sec: 11, day_local: "2026-12-28", turn_number: 1, variant_label: "m · high", category: "Terminal", duration_ms: 10, has_duration: true, failed: false })
+    let messages = Vec.new<CodexMessageSpeed>()
+    messages.push(CodexMessageSpeed { ts_sec: 11, day_local: "2026-12-28", hour_local: 12, variant_label: "m · high", turn_number: 1, content_tokens: 300, gen_ms: 2000, input_tokens: 10000 })
+    let turns = Vec.new<CodexTurnTiming>()
+    turns.push(CodexTurnTiming { ts_sec: 12, day_local: "2026-12-28", hour_local: 12, variant_label: "m · high", turn_number: 1, ttft_ms: 500, wall_ms: 3000, aborted: false, has_error: false, input_tokens: 10000 })
+    let stats = build_model_stats(calls.view_of(), tools.view_of(), messages.view_of(), turns.view_of())
+    assert stats.len() == 2
+    assert stats[0].name == "m · high" && stats[0].calls == 2 && stats[0].tasks == 1
+    assert stats[0].single_task_calls == 1 && stats[0].tools_per_task_x10 == 10
+    assert stats[0].task_dur_p50_ms == 3000 && stats[0].ttft_p50_ms == 500
+    assert stats[0].tok_per_sec_x10 == 1500
+    assert stats[1].name == "m · low" && stats[1].tasks == 0
+}

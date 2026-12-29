@@ -1,0 +1,270 @@
+namespace codex_usage
+
+// Value types and scan state shared by the rollout scanner and insights.
+
+@derive(Copy)
+pub struct TokenCounts {
+    pub input: u64
+    pub cached: u64
+    pub output: u64
+    pub reasoning: u64
+    pub total: u64
+}
+
+fn zero_tokens() -> TokenCounts {
+    TokenCounts { input: 0, cached: 0, output: 0, reasoning: 0, total: 0 }
+}
+
+@derive(Copy)
+pub struct Reconciled {
+    pub tokens: TokenCounts
+    pub duplicate: bool
+    pub mismatch: bool
+}
+
+@derive(Copy)
+pub struct Window {
+    pub used_x1e8: u64
+    pub reset: u64
+    pub minutes: u64
+}
+
+pub struct Meter {
+    pub plan: str
+    pub short: Option<Window>
+    pub week: Option<Window>
+    pub reset_credits: Option<u64>
+    pub live: bool
+    pub measured: str
+    pub scope: str
+    pub plan_reply: str
+    pub usage_reply: str
+}
+
+fn empty_meter() -> Meter {
+    Meter {
+        plan: "unknown", short: .None, week: .None, reset_credits: .None,
+        live: false, measured: "", scope: "", plan_reply: "", usage_reply: "",
+    }
+}
+
+fn window_minutes_ok(minutes: u64) -> bool {
+    minutes == 300 || minutes == 10080
+}
+
+fn window_valid(w: Window) -> bool {
+    w.used_x1e8 <= 100000000 && w.reset > 0 && w.reset < 9223372036 && window_minutes_ok(w.minutes)
+}
+
+fn extract_percent_fraction(obj: str, snake: str, camel: str) -> Option<u64> {
+    let a = json_extract_percent_fraction_x1e8(obj, snake)
+    if a.is_some() { return a }
+    json_extract_percent_fraction_x1e8(obj, camel)
+}
+
+fn extract_u64_either(obj: str, snake: str, camel: str) -> Option<u64> {
+    let a = json_extract_u64(obj, snake)
+    if a.is_some() { return a }
+    json_extract_u64(obj, camel)
+}
+
+fn parse_window_text(obj: str) -> Option<Window> {
+    let used = extract_percent_fraction(obj, "used_percent", "usedPercent") ?? std.u64.MAX
+    if used == std.u64.MAX { return .None }
+    let reset = extract_u64_either(obj, "resets_at", "resetsAt") ?? 0
+    let minutes = extract_u64_either(obj, "window_minutes", "windowDurationMins") ?? 0
+    let w = Window { used_x1e8: used, reset, minutes }
+    if window_valid(w) { .Some(w) } else { .None }
+}
+
+// Parses a rate-limits object (rollout `rate_limits` or live `rateLimits`).
+fn parse_meter_text(raw: str) -> Meter {
+    let meter = empty_meter()
+    let rl = match find_json_key_object(raw, "rate_limits") {
+        .Some(obj) => obj,
+        .None => match find_json_key_object(raw, "rateLimits") {
+            .Some(obj) => obj,
+            .None => raw.clone(),
+        },
+    }
+    let limit = json_extract_string(rl, "limit_id")
+    let limit2 = if limit == "" { json_extract_string(rl, "limitId") } else { limit.clone() }
+    if limit2 != "" && limit2 != "codex" { return meter }
+    let plan = json_extract_string(rl, "plan_type")
+    let plan2 = if plan == "" { json_extract_string(rl, "planType") } else { plan.clone() }
+    meter.plan = clean_label(if plan2 == "" { "unknown" } else { plan2 }, "unknown")
+
+    let slots: Vec<str> = ["primary", "secondary"]
+    for key in slots {
+        if find_json_key_object(rl, key) is .Some(slot) {
+            if parse_window_text(slot) is .Some(w) {
+                if w.minutes == 300 {
+                    if meter.short.is_some() { return empty_meter() }
+                    meter.short = .Some(w)
+                } else {
+                    if meter.week.is_some() { return empty_meter() }
+                    meter.week = .Some(w)
+                }
+            }
+        }
+    }
+    meter
+}
+
+pub struct CodexCallSample {
+    pub session_number: u64
+    pub chat_number: u64
+    pub task_id: u64
+    pub ts_sec: u64
+    pub day_local: str
+    pub hour_local: u64
+    pub model: str
+    pub effort: str
+    pub variant_label: str
+    pub fresh_in: u64
+    pub cache_read: u64
+    pub out: u64
+    pub thinking: u64
+    pub visible: u64
+    pub total: u64
+    pub cache_writes: u64
+    pub known_price: bool
+    pub cost_micro: u64
+    pub uncached_micro: u64
+    pub rate_fresh_x10000: u64
+    pub rate_cache_x10000: u64
+    pub complete: bool
+    pub user_linked: bool
+}
+
+pub struct CodexMessageSpeed {
+    pub ts_sec: u64
+    pub day_local: str
+    pub hour_local: u64
+    pub variant_label: str
+    pub turn_number: u64
+    pub content_tokens: u64
+    pub gen_ms: u64
+    pub input_tokens: u64
+}
+
+pub struct CodexTurnTiming {
+    pub ts_sec: u64
+    pub day_local: str
+    pub hour_local: u64
+    pub variant_label: str
+    pub turn_number: u64
+    pub ttft_ms: u64
+    pub wall_ms: u64
+    pub aborted: bool
+    pub has_error: bool
+    pub input_tokens: u64
+}
+
+pub struct CodexToolSample {
+    pub ts_sec: u64
+    pub day_local: str
+    pub turn_number: u64
+    pub variant_label: str
+    pub category: str
+    pub duration_ms: u64
+    pub has_duration: bool
+    pub failed: bool
+}
+
+pub struct RolloutQuotaReading {
+    pub call_index: u64
+    pub ts_sec: u64
+    pub session_number: u64
+    pub plan: str
+    pub short_used_x1e8: u64
+    pub short_reset: u64
+    pub week_used_x1e8: u64
+    pub week_reset: u64
+}
+
+struct EventLink {
+    session: str
+    turn_number: u64
+    root_turn: str
+}
+
+pub struct CodexScanData {
+    pub ok: bool
+    pub calls: Vec<CodexCallSample>
+    pub messages: Vec<CodexMessageSpeed>
+    pub turns: Vec<CodexTurnTiming>
+    pub tools: Vec<CodexToolSample>
+    pub quota_readings: Vec<RolloutQuotaReading>
+    pub compactions: u64
+    pub files_scanned: u64
+    pub supported_sessions: u64
+    pub excluded_sessions: u64
+    pub mismatches: u64
+    pub rejected_forks: u64
+    pub invalid_events: u64
+    pub unreadable_files: u64
+    pub index_mismatches: u64
+    pub saved_meter: Meter
+    pub meter_timestamp: i64
+    seen: std.Set<str>,
+    seen_activity: std.Set<str>,
+    session_totals: Map<str, u64>,
+    session_numbers: Map<str, u64>,
+    excluded: std.Set<str>,
+    turn_ids: Map<str, u64>,
+    parents: Map<str, str>,
+    users: std.Set<u64>,
+    completed: std.Set<u64>,
+    aborted: std.Set<u64>,
+    links: Vec<EventLink>,
+    turn_max_input: Map<u64, u64>,
+}
+
+fn new_codex_scan() -> CodexScanData {
+    CodexScanData {
+        ok: false,
+        calls: Vec.new<CodexCallSample>(),
+        messages: Vec.new<CodexMessageSpeed>(),
+        turns: Vec.new<CodexTurnTiming>(),
+        tools: Vec.new<CodexToolSample>(),
+        quota_readings: Vec.new<RolloutQuotaReading>(),
+        compactions: 0,
+        files_scanned: 0,
+        supported_sessions: 0,
+        excluded_sessions: 0,
+        mismatches: 0,
+        rejected_forks: 0,
+        invalid_events: 0,
+        unreadable_files: 0,
+        index_mismatches: 0,
+        saved_meter: empty_meter(),
+        meter_timestamp: 0,
+        seen: std.Set.new<str>(),
+        seen_activity: std.Set.new<str>(),
+        session_totals: Map.new<str, u64>(),
+        session_numbers: Map.new<str, u64>(),
+        excluded: std.Set.new<str>(),
+        turn_ids: Map.new<str, u64>(),
+        parents: Map.new<str, str>(),
+        users: std.Set.new<u64>(),
+        completed: std.Set.new<u64>(),
+        aborted: std.Set.new<u64>(),
+        links: Vec.new<EventLink>(),
+        turn_max_input: Map.new<u64, u64>(),
+    }
+}
+
+fn scan_quality_ok(scan: CodexScanData) -> bool {
+    scan.invalid_events == 0 && scan.unreadable_files == 0 && scan.mismatches == 0 && scan.index_mismatches == 0
+}
+
+test "meter parser identifies windows by duration and parses exact percentages" {
+    let line = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"limit_id\":\"codex\",\"plan_type\":\"plus\",\"primary\":{\"used_percent\":25.0,\"window_minutes\":300,\"resets_at\":1800000000},\"secondary\":{\"used_percent\":44.0,\"window_minutes\":10080,\"resets_at\":1800001000}}}}"
+    let m = parse_meter_text(line)
+    assert m.plan == "plus"
+    assert (m.short ?? Window { used_x1e8: 0, reset: 0, minutes: 0 }).used_x1e8 == 25000000
+    assert (m.week ?? Window { used_x1e8: 0, reset: 0, minutes: 0 }).used_x1e8 == 44000000
+    assert !parse_meter_text("{\"limit_id\":\"premium\",\"primary\":{\"used_percent\":1.0,\"window_minutes\":300,\"resets_at\":1}}").short.is_some()
+    assert parse_meter_text("{\"limit_id\":\"codex\"}").short.is_none()
+}
