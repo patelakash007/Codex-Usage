@@ -1,10 +1,12 @@
 # Codex-usage
 
-A tiny, fast **Codex CLI (`codex`)** usage analytics tracker and mobile dashboard written in **Native Blood** (`v1.0.0`) for **Android Termux**, published straight to **GitHub Pages**.
+A fast, privacy-first **Codex CLI (`codex`)** usage tracker and zero-JavaScript mobile dashboard built in **Native Blood** (`v1.0.0`) for **Android Termux**, published directly to **GitHub Pages**.
+
+Live dashboard: **https://patelakash007.github.io/Codex-Usage/**
 
 ---
 
-## Use It
+## Daily Workflow
 
 Run one command from anywhere in Termux:
 
@@ -12,74 +14,117 @@ Run one command from anywhere in Termux:
 codex-publish
 ```
 
-Then open your **GitHub Pages** dashboard in Chrome:
-**https://patelakash007.github.io/Codex-Usage/**
+Then open **https://patelakash007.github.io/Codex-Usage/** in Android Chrome.
 
-That’s the whole workflow. Under the hood, `codex-publish` does everything for you:
-
-1. Scans local Codex rollout logs (`~/.codex/sessions` and `archived_sessions`) read-only, deduplicating copied events, handling post-compaction snapshots cleanly, and verifying counts against `state_5.sqlite` when present.
-2. Checks live Codex quota via `codex app-server` and decimal plan history via `curl` in the background to keep weekly meter boundaries and cap intervals updated *(falls back to saved CSVs if offline)*.
-3. Computes token composition, 5h/weekly/monthly API-equivalent value, unbiased Top 3 & All Models stats (all observed models counted, never truncated), single-model task costs, meter-aligned weekly comparisons, workload-adjusted behavior change signals, IST on-peak vs. off-peak latency, 28-day heatmap, tool reliability, and practical subscription capacity.
-4. Updates local history CSVs and the top summary of `FINDINGS.md` *(keeps any notes below `<!-- end automatic summary -->` untouched)*.
-5. Builds the zero-JS **Daybreak Insights** mobile dashboard with 5 bottom tabs (**Overview · Value · Compare · Weeks · More**), 10 full views, light & dark themes, and **no current remaining-quota balance**:
-   - **Overview** — 7-day token hero, stacked token & output/thinking bars, cache hit & thinking share tiles, Top 3 model share, 5 key metrics (API value, cache saved, tasks, tokens/task, value/task), automatic "What Changed?" highlights, and collapsible lifetime totals
-   - **API Value** — 5-hour (latest + p50/p95/peak), weekly meter, monthly (rolling 30d / MTD / last month), and lifetime API-equivalent value & cache discount
-   - **Compare** — Unbiased side-by-side Top 3 models across calls, tokens, tasks, API value, cost/task, cache, thinking, TTFT, output tok/s, tool calls/failures, practical weekly headroom, and expandable reasoning-effort breakdown
-   - **Meter Weeks** — Past week vs. new week aligned to your Codex weekly meter resets (including matched elapsed hours), plus separate 7-day calendar comparison
-   - **More** opens 6 deeper views: **All Models**, **Behavior Changes** (workload-adjusted shifts + IST on-peak vs. off-peak), **Daily Activity** (28-day heatmap, 14-day bars, hourly IST blocks), **Cache & Efficiency**, **Speed & Tools**, **Subscription Capacity** ("practically unlimited?" check), and **Full Report (All)**
-6. Strictly sanitizes `examples/` (column allowlists + blocked private/payment terms) and pushes `index.html` + `examples/` to GitHub Pages.
+No flags, subcommands, or background daemons to manage.
 
 ---
 
-## Repository Structure
+## What `codex-publish` Does
+
+Each run invokes the native Blood binary (`blood/codex_usage`) end-to-end:
+
+1. **Scans local sessions (read-only metadata only).** Reads `~/.codex/sessions/rollout-*.jsonl` and `~/.codex/archived_sessions/rollout-*.jsonl` to collect numeric metadata: model + reasoning effort, fresh input, cache read, visible output, hidden thinking, first-word latency (TTFT), turn duration, task links, and tool action categories. Deduplicates copied events, handles post-compaction zero-delta snapshots, excludes unsafe forks, and cross-checks counts against `~/.codex/state_5.sqlite` when present. Never reads prompts, replies, or tool arguments.
+2. **Merges daily totals.** Updates `daily_history.csv` (and archives prior snapshots under `archive/days/`) while keeping any older higher counts intact so pruning old rollouts never erases history.
+3. **Probes live quota & plan history.** Queries `codex app-server` for live 5-hour/weekly meter readings and fetches decimal 7-day plan history via `curl` into `plan_history.csv`, `plan_breakdown.csv`, and `account_daily.csv`. Appends a reading to `history.csv` and falls back cleanly to saved CSVs when offline.
+4. **Measures plan limits.** Rebuilds `cap_history.csv` from compatible pairs in `history.csv` to estimate 5-hour and weekly API-equivalent limits—automatically skipping resets, price-schedule changes, partial scans, unpriced-model changes, and off-device/Cloud drops.
+5. **Refreshes `FINDINGS.md`.** Updates the automatic summary header while keeping personal notes below `<!-- end automatic summary -->` untouched.
+6. **Renders `index.html`.** Generates a zero-JS, mobile-first HTML/CSS/SVG dashboard with light & dark mode support and no current remaining-quota balance.
+7. **Sanitizes & publishes.** Passes public files through strict column allowlists and a payment/secret blocker (fail-closed), commits only the 5 public outputs (`index.html` + `examples/{history.csv,daily_history.csv,plan_history.csv,FINDINGS.md}`) on `main`, and pushes to GitHub Pages.
+
+---
+
+## What the Dashboard Tracks
+
+Designed around the permanent 5-tab mobile blueprint in [DESIGN.md](DESIGN.md) for mobile screens (`360px`–`390px`), zero JavaScript, light & dark modes, crisp inline SVGs, smooth CSS animations, and **no current remaining-quota balance** on public pages.
+
+- **Overview** shows lifetime tokens, API value, tasks and calls, token mix, the top three model + effort variants by calls, and today's cache performance against the lifetime average.
+- **Usage** separates the Codex weekly meter (**Wk**) from the five-hour speed breaker (**5h**). It includes month-to-date use (**Mo**), estimated token budgets, closed cycles, and cap watch.
+- **Behaviour** compares the current seven IST dates with the previous seven (**7d**). Pick an active model + reasoning effort variant. Speed, first-word wait, and thinking compare matched prompt sizes and IST time bands (Peak vs. Off-Peak). Small or unmatched samples carry **Est.**
+- **Pattern** shows lifetime workload direction, daily means, activity by date and time (14-day pulse, 28-day heatmap, 24-hour rhythm), effort and prompt-size mix, cache reuse after breaks, sessions, and tool reliability.
+- **Model** opens with the three most-used model + effort variants by calls. Tap A, B, or C to swap any column. The comparisons cover cost, speed, output, thinking, cache + TTL, tools, and the weekly-only **Practically unlimited** estimate.
+
+### Reading the estimates
+
+Usage compares locally observed API value with measured caps. It can go above 100% when observed costs exceed the estimate. Monthly and lifetime budgets prorate measured weekly caps over calendar days, and estimated token budgets use the lifetime blended API value per token.
+
+The **Practically unlimited** estimate evaluates strictly against the **weekly limit (`Wk`)**—the 5-hour window is treated as a speed breaker, not the real limit. It checks whether the weekly cap comfortably covers your lifetime task pace alongside cache hit rate, context size, cost per call, thinking share, responsiveness, and task time. Mixed-model tasks are excluded from per-variant task costs and tool attribution.
+
+**Cache TTL** is an observed reuse estimate showing how long cached input stays warm across break bands (`<1m`, `1–5m`, `5–30m`, `30m+`), labeled **`Est.`** when sample counts are low. It measures observed reuse rather than server-side TTL guarantees.
+
+---
+
+## Formatting & Math Guarantees
+
+- **Exact integer math target:** Fixed-point scaled integer arithmetic throughout (USD `×10,000`, micro-USD `×1,000,000`, quota fractions, cap ratios, percentages `×10`) with half-up rounding—no floats.
+- **Readable adaptive precision:** Billions to 2 decimals (`1.22B`), `M`/`K` to 1 decimal (`566.9M`, `48.4K`), hours `≥24h` as `4d 17h`, minutes `1–9m` as `1m 52s`, non-zero costs `<$0.05` to 3 decimals (`$0.007`), totals `≥$100` as whole dollars (`$164`), speeds `≥100 tok/s` and deltas `≥100%` as whole numbers, counts `≥10,000` compacted (`13.3K`), low-sample items labeled **`Est.`**, and **`Memory cleanups`** everywhere (never `Compactions`).
+- **Cache vs. lifetime average:** Cache performance is compared against your own lifetime average cache hit rate—never `vs 0%`, `Before cache`, or vs-zero `"Cache saved"`.
+- **Models always include effort:** Tracked with explicit reasoning effort (e.g., `gpt-6-luna (xhigh)`) priced from `rates.json` (including the 272k long-input tier). Calls without a saved rate stay visible in token/call counts and are marked `priced only` in dollar totals.
+- **Multi-device & Cloud aware:** Because OpenAI shares Codex account quota across devices and Cloud tasks while rollout logs stay local, off-device meter jumps are filtered out of `cap_history.csv`.
+
+---
+
+## Privacy by Design
+
+- **Never read:** Conversation prompts, replies, tool arguments, and file contents never leave memory or appear in outputs.
+- **Never published:** Local CSVs (`history.csv`, `daily_history.csv`, `cap_history.csv`, `plan_history.csv`, `plan_breakdown.csv`, `account_daily.csv`, `account_history.json`, `allowance_estimates.csv`, and legacy journals), local `FINDINGS.md`, `archive/`, and `blood/codex_usage` are gitignored and blocked by `scripts/check.sh`.
+- **Fail-closed sanitizers:** Public exports in `examples/` enforce strict column allowlists (`37` / `19` / `11` columns), strip personal notes below `<!-- end automatic summary -->`, and abort publishing if any blocked payment or secret term appears.
+
+See [DATA_SOURCES.md](DATA_SOURCES.md) for the full source-by-source privacy breakdown.
+
+---
+
+## Repository Layout
+
+Native Blood (`v1.0.0`), compiled into one `android-arm64` binary. See [AGENTS.md](AGENTS.md) for the current 8-file layout and target modular folder structure (`core/`, `csv/`, `privacy/`, `scan/`, `live/`, `analyze/`, `insights/`, `store/`, `dashboard/{tabs,charts}/`, `app/`).
 
 ```text
-codex-publish               Single entry-point command (resolves symlinks)
-blood/
-  package.blood             Package manifest (v1.0.0, 8 batches)
-  csv.blood                 Single RFC-4180 CSV reader, file I/O & formatters
-  privacy.blood             Allowlists, blocked-term filter & staged export
-  scanner.blood             Rollout scanner, tokens, events, timing & rates.json pricing
-  analyze.blood             Totals, daily breakdown, 7-day trend, 5h stats & resets
-  account.blood             Live quota, plan history & cap intervals
-  insights.blood            Models, tasks, meter weeks, behavior shifts, peak/off-peak & capacity
-  dashboard.blood           Daybreak Insights zero-JS HTML renderer (10 views, light & dark)
-  main.blood                Single codex-publish runner
-rates.json                  Reference API pricing
-fixtures/                   Synthetic rollout test fixtures
+codex-publish               Single publish command (stages & pushes only public files)
+AGENTS.md                   Repo engineering rules & verification gate
+DESIGN.md                   Five-tab dashboard design blueprint
 DATA_SOURCES.md             Plain-language guide to data sources & privacy
-scripts/check.sh            Shell, privacy, binary guard, zero-JS HTML & Blood checks
-.githooks/pre-commit        Runs scripts/check.sh --staged
-.github/workflows/ci.yml    Runs scripts/check.sh on push and pull requests
-index.html                  Live GitHub Pages dashboard (generated by Blood)
-examples/                   Sanitized sample CSVs & summary
+rates.json                  Reference API pricing (standard + 272k long-input tiers)
+blood/
+  package.blood             Blood manifest (v1.0.0)
+  csv.blood                 RFC-4180 CSV parser, atomic I/O & formatters
+  privacy.blood             Column allowlists, blocked-term filter & fail-closed stage export
+  scanner.blood             Read-only rollout scanner, pricing, compaction & sqlite3 check
+  analyze.blood             Daily merge, summaries, 7-day bridge & 5-hour window stats
+  account.blood             Live `codex app-server` probe, `curl` plan history & cap intervals
+  insights.blood            Models, tasks, meter weeks, behavior shifts, IST peak & capacity
+  dashboard.blood           Zero-JS mobile HTML renderer
+  main.blood                Single entry point (`codex_usage`)
+fixtures/                   Synthetic rollout test fixtures
+scripts/
+  check.sh                  Full check suite (shell, privacy, forbidden files, zero-JS HTML, Blood)
+index.html                  Generated zero-JS GitHub Pages dashboard
+examples/                   Sanitized public CSVs & `FINDINGS.md`
 ```
-
-### Kept Local (Never Committed)
-Raw rollout logs, `history.csv`, `daily_history.csv`, `cap_history.csv`, `plan_history.csv`, `plan_breakdown.csv`, `account_daily.csv`, `account_history.json`, `allowance_estimates.csv`, `FINDINGS.md`, `archive/`, and the compiled `blood/codex_usage` binary.
 
 ---
 
 ## Build & Verify on Termux
 
+Requires Termux (`android-arm64`) with `clang`, `sqlite3`, `curl`, `git`, and `blood` (`codex` is optional for offline runs).
+
 ```sh
 export BLOOD_CC="$(command -v clang)"
 
 cd blood
-blood lint       # ok: 0 lint findings
-blood check      # ok: check
-blood test --engine vm
+blood lint                                            # ok: 0 lint findings
+blood check                                           # ok: check
+blood test --engine vm                                # all unit tests
 blood build --release --target android-arm64 -o codex_usage
 cd ..
 
-# Optional: run codex-publish from anywhere
-ln -sf "$PWD/codex-publish" "$HOME/.local/bin/codex-publish"
+./scripts/check.sh                                    # full repo verification
+```
 
-# Optional: enable pre-commit safety checks
-git config core.hooksPath .githooks
+Optional shortcuts:
 
-# Full repo check
-./scripts/check.sh
+```sh
+ln -sf "$PWD/codex-publish" "$HOME/.local/bin/codex-publish"  # run codex-publish anywhere
+git config core.hooksPath .githooks                           # enable pre-commit checks
 ```
 
 ---
