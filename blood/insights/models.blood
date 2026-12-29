@@ -4,6 +4,7 @@ namespace codex_usage
 // AgentMessage streaming speed, task_complete TTFT/duration, and tool usage.
 
 struct ModelAccum {
+    base_model: str
     name: str
     calls: u64
     fresh_in: u64
@@ -15,8 +16,9 @@ struct ModelAccum {
     unpriced: u64
 }
 
-fn new_model_accum(key: str) -> ModelAccum {
+fn new_model_accum(base_model: str, key: str) -> ModelAccum {
     ModelAccum {
+        base_model: base_model.clone(),
         name: key.clone(),
         calls: 0, fresh_in: 0, cache_read: 0, out: 0, thinking: 0,
         total_tokens: 0, cost_micro: 0, unpriced: 0,
@@ -37,7 +39,7 @@ fn push_median_map(mut m: Map<str, Vec<u64>>, key: str, value: u64) {
     m.insert(key.clone(), v)
 }
 
-fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], messages: [CodexMessageSpeed], turns: [CodexTurnTiming]) -> Vec<ModelStat> {
+fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], messages: [CodexMessageSpeed], turns: [CodexTurnTiming], model_caps: Map<str, ModelCap>) -> Vec<ModelStat> {
     let task_tools = Map.new<u64, u64>()
     let ti: u64 = 0
     while ti < tools.len() {
@@ -54,7 +56,7 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
     while i < calls.len() {
         let c = calls[i]
         let key = c.variant_label.clone()
-        let acc = accs.remove(key) ?? new_model_accum(key)
+        let acc = accs.remove(key) ?? new_model_accum(c.model, key)
         acc.calls = acc.calls + 1
         acc.fresh_in = acc.fresh_in + c.fresh_in
         acc.cache_read = acc.cache_read + c.cache_read
@@ -128,8 +130,10 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
             let ttfts = m_ttft.lookup(mk) ?? Vec.new<u64>()
             let walls = m_wall.lookup(mk) ?? Vec.new<u64>()
             let tps_vals = m_tps.lookup(mk) ?? Vec.new<u64>()
+            let mcap = model_caps.lookup(a.base_model) ?? ModelCap { cap_5h_x10000: 0, cap_wk_x10000: 0, samples: 0 }
             raw_list.push(ModelStat {
                 facts: empty_facts(),
+                base_model: a.base_model.clone(),
                 name: a.name.clone(),
                 calls: a.calls,
                 single_task_calls: task_calls.lookup(mk) ?? 0,
@@ -148,6 +152,9 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
                 ttft_p50_ms: median_u64(ttfts),
                 tok_per_sec_x10: median_u64(tps_vals),
                 tools_per_task_x10: if tasks > 0 { (m_tools * 10 + tasks / 2) / tasks } else { 0 },
+                cap_5h_x10000: mcap.cap_5h_x10000,
+                cap_wk_x10000: mcap.cap_wk_x10000,
+                cap_samples: mcap.samples,
             })
         }
     }
@@ -205,7 +212,7 @@ test "model stats exclude mixed tasks and read speed from messages" {
     messages.push(CodexMessageSpeed { ts_sec: 11, day_local: "2026-12-28", hour_local: 12, variant_label: "m · high", turn_number: 1, content_tokens: 300, gen_ms: 2000, input_tokens: 10000 })
     let turns = Vec.new<CodexTurnTiming>()
     turns.push(CodexTurnTiming { ts_sec: 12, day_local: "2026-12-28", hour_local: 12, variant_label: "m · high", turn_number: 1, ttft_ms: 500, wall_ms: 3000, aborted: false, has_error: false, input_tokens: 10000 })
-    let stats = build_model_stats(calls.view_of(), tools.view_of(), messages.view_of(), turns.view_of())
+    let stats = build_model_stats(calls.view_of(), tools.view_of(), messages.view_of(), turns.view_of(), Map.new<str, ModelCap>())
     assert stats.len() == 2
     assert stats[0].name == "m · high" && stats[0].calls == 2 && stats[0].tasks == 1
     assert stats[0].single_task_calls == 1 && stats[0].tools_per_task_x10 == 10

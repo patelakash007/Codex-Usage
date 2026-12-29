@@ -72,6 +72,16 @@ pub struct PlanRow {
     pub as_of_utc: str
 }
 
+pub struct PlanBreakdownRow {
+    pub window: str
+    pub start_utc: str
+    pub end_utc: str
+    pub as_of_utc: str
+    pub dimension: str
+    pub category: str
+    pub points_x1e8: u64
+}
+
 fn pct_x10000(raw: str) -> u64 {
     parse_scaled_u64(raw, 4) ?? 0
 }
@@ -429,6 +439,55 @@ fn parse_plan_table(data: [u8]) -> Vec<PlanRow> {
     rows
 }
 
+// Reads plan_breakdown.csv by header name (per-model and per-surface decimal points).
+fn parse_plan_breakdown_table(data: [u8]) -> Vec<PlanBreakdownRow> {
+    let rows = std.Vec.new<PlanBreakdownRow>()
+    let n = data.len()
+    let (hdr, after_hdr) = read_csv_header_cols(data)
+    let c_win = header_index(hdr.view_of(), "window")
+    let c_start = header_index(hdr.view_of(), "start_utc")
+    let c_end = header_index(hdr.view_of(), "end_utc")
+    let c_asof = header_index(hdr.view_of(), "as_of_utc")
+    let c_dim = header_index(hdr.view_of(), "dimension")
+    let c_cat = header_index(hdr.view_of(), "category")
+    let c_pts = header_index(hdr.view_of(), "points")
+    let pos = csv_skip_blank_rows(data, after_hdr)
+
+    while pos < n {
+        let col: u64 = 0
+        let r_win = ""
+        let r_start = ""
+        let r_end = ""
+        let r_asof = ""
+        let r_dim = ""
+        let r_cat = ""
+        let r_pts: u64 = 0
+        let row_done = false
+
+        while !row_done {
+            let f = csv_next_field(data, pos)
+            if f.end > f.start {
+                if col == c_win { r_win = csv_field_str(data, f.start, f.end) }
+                else if col == c_start { r_start = csv_field_str(data, f.start, f.end) }
+                else if col == c_end { r_end = csv_field_str(data, f.start, f.end) }
+                else if col == c_asof { r_asof = csv_field_str(data, f.start, f.end) }
+                else if col == c_dim { r_dim = csv_field_str(data, f.start, f.end) }
+                else if col == c_cat { r_cat = csv_field_str(data, f.start, f.end) }
+                else if col == c_pts { r_pts = parse_scaled_u64(csv_field_str(data, f.start, f.end), 8) ?? 0 }
+            }
+            pos = f.next
+            if f.row_end { row_done = true } else { col = col + 1 }
+        }
+
+        rows.push(PlanBreakdownRow {
+            window: r_win, start_utc: r_start, end_utc: r_end, as_of_utc: r_asof,
+            dimension: r_dim, category: r_cat, points_x1e8: r_pts,
+        })
+        pos = csv_skip_blank_rows(data, pos)
+    }
+    rows
+}
+
 test "table parsers read Codex history, daily, cap, and plan schemas by header name" {
     let d = std.bytes.of_str("day,rate,fresh_in,cache_read,out,thinking,visible,total,cost,cost_uncached,cost_fresh,cost_cache,cost_thinking,cost_visible,calls,cache_saved,cache_hit_pct,thinking_pct,unpriced\n2026-12-27,r1,10,20,30,5,25,60,1.25,2.50,0.10,0.20,0.05,0.90,42,1.25,66.66666667,16.66666667,1\n")
     let drows = parse_daily_table(d.view_of())
@@ -466,4 +525,10 @@ test "table parsers read Codex history, daily, cap, and plan schemas by header n
     assert prows[0].start_utc == "2026-12-23T20:33:59+00:00"
     assert prows[0].end_utc == "2026-12-30T20:33:59+00:00"
     assert prows[0].as_of_utc == "2026-12-27T00:00:00+00:00"
+
+    let b = std.bytes.of_str("window,plan,start,end,as_of,start_utc,end_utc,as_of_utc,status,dimension,category,points\nWeekly,plus,2026-12-20 19:53,2026-12-27 19:53,2026-12-27 05:30,2026-12-20T14:23:53Z,2026-12-27T14:23:53Z,2026-12-27T00:00:00Z,Ended,model,gpt-6.3-astra,37.57000000\n")
+    let brows = parse_plan_breakdown_table(b.view_of())
+    assert brows.len() == 1
+    assert brows[0].dimension == "model" && brows[0].category == "gpt-6.3-astra"
+    assert brows[0].points_x1e8 == 3757000000
 }

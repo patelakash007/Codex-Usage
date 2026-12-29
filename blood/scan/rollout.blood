@@ -139,7 +139,7 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
     let session = ""
     let source = ""
     let model = "unknown"
-    let effort = "unspecified"
+    let effort = "default"
     let active_turn = ""
     let active_root = ""
     let accepted = false
@@ -214,7 +214,7 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
                 let name = optional_text(p, "model")
                 let level = optional_text(p, "effort")
                 model = if name == "" { "unknown" } else { name }
-                effort = if level == "" { "unspecified" } else { level }
+                effort = if level == "" { "default" } else { level }
                 let id = optional_text(p, "turn_id")
                 if id != "" {
                     active_turn = id

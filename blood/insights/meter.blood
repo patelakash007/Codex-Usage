@@ -6,11 +6,12 @@ fn empty_meter_cycle() -> MeterCycle {
     MeterCycle {
         start_label: "", end_label: "", elapsed_hours: 0, complete: false,
         calls: 0, tasks: 0, total_tokens: 0, cost_x10000: 0,
+        eff_cap_wk_x10000: 0, quota_pct_x10: 0,
         cache_hit_x10: 0, thinking_share_x10: 0, avg_cost_task_x10000: 0,
     }
 }
 
-fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, complete: bool) -> MeterCycle needs { std.sys.Clock } {
+fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, complete: bool, model_caps: Map<str, ModelCap>, fallback_wk_cap: u64) -> MeterCycle needs { std.sys.Clock } {
     let task_set = std.Set.new<u64>()
     let n_calls: u64 = 0
     let fresh: u64 = 0
@@ -37,6 +38,7 @@ fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, co
     let cost_x = micro_to_x10000(cost_m)
     let tasks = task_set.len()
     let elapsed_h = if end_sec > start_sec { (end_sec - start_sec) / 3600 } else { 0 }
+    let (q_pct_x10, eff_cap) = weighted_quota_usage(calls, start_sec, end_sec, model_caps, fallback_wk_cap, false)
     MeterCycle {
         start_label: fmt_epoch_short(start_sec),
         end_label: fmt_epoch_short(end_sec),
@@ -46,6 +48,8 @@ fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, co
         tasks: tasks,
         total_tokens: total,
         cost_x10000: cost_x,
+        eff_cap_wk_x10000: eff_cap,
+        quota_pct_x10: q_pct_x10,
         cache_hit_x10: cache_hit_pct_x10(fresh, cache),
         thinking_share_x10: pct_x10_ratio(think, out_t),
         avg_cost_task_x10000: if tasks > 0 { (cost_x + tasks / 2) / tasks } else { 0 },
@@ -136,7 +140,7 @@ fn plan_weekly_spans(plan_rows: [PlanRow]) -> Vec<CycleSpan> {
     sorted
 }
 
-fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCallSample], now_sec: u64) -> MeterWeekPair needs { std.sys.Clock } {
+fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCallSample], now_sec: u64, model_caps: Map<str, ModelCap>, fallback_wk_cap: u64) -> MeterWeekPair needs { std.sys.Clock } {
     let week_sec: u64 = 604800
     let grace_sec: u64 = 120
     let spans = plan_weekly_spans(plan_rows)
@@ -191,7 +195,7 @@ fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCal
     let ci: u64 = 0
     while ci < closed_spans.len() {
         let cs = closed_spans[ci]
-        completed.push(slice_meter_window(calls, cs.start_sec, cs.end_sec, true))
+        completed.push(slice_meter_window(calls, cs.start_sec, cs.end_sec, true, model_caps, fallback_wk_cap))
         ci = ci + 1
     }
 
@@ -233,7 +237,7 @@ fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCal
     let cur_obs_end = if now_sec < cur_end {
         if now_sec > cur_start { now_sec + 1 } else { cur_start }
     } else { cur_end }
-    let current = slice_meter_window(calls, cur_start, cur_obs_end, now_sec >= cur_end)
+    let current = slice_meter_window(calls, cur_start, cur_obs_end, now_sec >= cur_end, model_caps, fallback_wk_cap)
     let matched_sec = if cur_obs_end > cur_start { cur_obs_end - cur_start } else { 0 }
 
     let prior_full = empty_meter_cycle()
@@ -244,7 +248,7 @@ fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCal
         let pm_end = if p.start_sec + matched_sec < p.end_sec {
             p.start_sec + matched_sec
         } else { p.end_sec }
-        prior_matched = slice_meter_window(calls, p.start_sec, pm_end, true)
+        prior_matched = slice_meter_window(calls, p.start_sec, pm_end, true, model_caps, fallback_wk_cap)
     }
 
     MeterWeekPair {

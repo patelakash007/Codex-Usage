@@ -107,6 +107,12 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     } else {
         plan_rows
     }
+    let breakdown_text = if plan_data.details.header.len() > 0 {
+        history_text(plan_data.details)
+    } else {
+        read_text("${root}/plan_breakdown.csv") ?? ""
+    }
+    let breakdown_rows_final = parse_plan_breakdown_table(std.bytes.of_str(breakdown_text).view_of())
 
     // Merge daily history before computing the 7-day bridge and insights.
     let old_daily_text = read_text("${root}/daily_history.csv")
@@ -125,7 +131,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     let bridge = compute_weekly_bridge(final_drows.view_of())
 
     // Insights and dashboard.
-    let bundle = build_codex_insights(scan, plan_rows_final.view_of(), final_hrows.view_of(), final_drows.view_of(), final_caps.view_of(), now_sec, today_str, plan_name)
+    let bundle = build_codex_insights(scan, plan_rows_final.view_of(), breakdown_rows_final.view_of(), final_hrows.view_of(), final_drows.view_of(), final_caps.view_of(), now_sec, today_str, plan_name)
     let today_cache_note = fmt_cache_vs_avg_short(bundle.discoveries.today_cache)
     let findings_res = regenerate_findings_md(FindingsInput {
         existing: existing_findings,

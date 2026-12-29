@@ -42,6 +42,8 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
         let r_s_th = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
         let p_s_tt = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
         let r_s_tt = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
+        let p_b_tt = Vec.filled<Vec<u64>>(3, Vec.new<u64>())
+        let r_b_tt = Vec.filled<Vec<u64>>(3, Vec.new<u64>())
         let p_s_speed = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
         let r_s_speed = Vec.filled<Vec<u64>>(12, Vec.new<u64>())
 
@@ -98,16 +100,19 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
         while ti < turns.len() {
             let t = turns[ti]
             if t.variant_label == label && t.day_local >= prior_start && t.day_local <= end_day && !t.aborted {
-                let st = prompt_stratum(t.input_tokens) + 4 * traffic_band(t.hour_local)
+                let band = traffic_band(t.hour_local)
+                let st = prompt_stratum(t.input_tokens) + 4 * band
                 if t.day_local < recent_start {
                     if t.ttft_ms > 0 {
                         p_ttft.push(t.ttft_ms)
                         p_s_tt[st].push(t.ttft_ms)
+                        p_b_tt[band].push(t.ttft_ms)
                     }
                 } else {
                     if t.ttft_ms > 0 {
                         r_ttft.push(t.ttft_ms)
                         r_s_tt[st].push(t.ttft_ms)
+                        r_b_tt[band].push(t.ttft_ms)
                     }
                 }
             }
@@ -143,30 +148,50 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
                 if pn >= 3 && rn >= 3 {
                     let w = if pn < rn { pn } else { rn }
                     w_sum = w_sum + w
-                    th_p_w = th_p_w + median_u64(p_s_th[s].clone()) * w
-                    th_r_w = th_r_w + median_u64(r_s_th[s].clone()) * w
+                    th_p_w = th_p_w + median_u64(p_s_th[s]) * w
+                    th_r_w = th_r_w + median_u64(r_s_th[s]) * w
                 }
+                // Codex turns are ~8x sparser than calls; allow >=2 per 12-band cell.
                 let tpn = p_s_tt[s].len()
                 let trn = r_s_tt[s].len()
-                if tpn >= 3 && trn >= 3 {
+                if tpn >= 2 && trn >= 2 {
                     let tw = if tpn < trn { tpn } else { trn }
                     tt_w_sum = tt_w_sum + tw
-                    tt_p_w = tt_p_w + median_u64(p_s_tt[s].clone()) * tw
-                    tt_r_w = tt_r_w + median_u64(r_s_tt[s].clone()) * tw
+                    tt_p_w = tt_p_w + median_u64(p_s_tt[s]) * tw
+                    tt_r_w = tt_r_w + median_u64(r_s_tt[s]) * tw
                 }
                 let sp = p_s_speed[s].len()
                 let sr = r_s_speed[s].len()
-                if sp >= 3 && sr >= 3 {
+                if sp >= 2 && sr >= 2 {
                     let w = if sp < sr { sp } else { sr }
                     speed_w = speed_w + w
-                    speed_p = speed_p + median_u64(p_s_speed[s].clone()) * w
-                    speed_r = speed_r + median_u64(r_s_speed[s].clone()) * w
-                    if tpn >= 3 && trn >= 3 && (!use_think || (pn >= 3 && rn >= 3)) {
-                        matched_p = matched_p + (if use_think { pn } else { tpn })
-                        matched_r = matched_r + (if use_think { rn } else { trn })
+                    speed_p = speed_p + median_u64(p_s_speed[s]) * w
+                    speed_r = speed_r + median_u64(r_s_speed[s]) * w
+                    if !use_think || (pn >= 3 && rn >= 3) {
+                        matched_p = matched_p + (if use_think { pn } else { sp })
+                        matched_r = matched_r + (if use_think { rn } else { sr })
                     }
                 }
                 s = s + 1
+            }
+
+            // When 12-band turn counts are sparse, match turn TTFT across the 3 IST traffic bands.
+            if tt_w_sum < 4 {
+                tt_w_sum = 0
+                tt_p_w = 0
+                tt_r_w = 0
+                let b: u64 = 0
+                while b < 3 {
+                    let bpn = p_b_tt[b].len()
+                    let brn = r_b_tt[b].len()
+                    if bpn >= 2 && brn >= 2 {
+                        let tw = if bpn < brn { bpn } else { brn }
+                        tt_w_sum = tt_w_sum + tw
+                        tt_p_w = tt_p_w + median_u64(p_b_tt[b]) * tw
+                        tt_r_w = tt_r_w + median_u64(r_b_tt[b]) * tw
+                    }
+                    b = b + 1
+                }
             }
 
             let matched_pct = rounded_mean((matched_p + matched_r) * 100, pc + rc)
@@ -182,7 +207,7 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
             let raw_th_diff = if raw_th_r > raw_th_p { raw_th_r - raw_th_p } else { raw_th_p - raw_th_r }
             let raw_th_pct = if raw_th_p > 0 { (raw_th_diff * 1000 + raw_th_p / 2) / raw_th_p } else { 0 }
 
-            let verdict = if pc < 8 || rc < 8 || (use_think && w_sum < 6) || tt_w_sum < 6 || speed_w < 6 || matched_pct < 50 {
+            let verdict = if pc < 8 || rc < 8 || (use_think && w_sum < 6) || tt_w_sum < 4 || speed_w < 4 || matched_pct < 50 {
                 "Limited match"
             } else if speed_shift || (use_think && adj_th_pct >= 200) || adj_tt_pct >= 200 || (think_from_zero && raw_th_r >= 50) {
                 "Observed shift"

@@ -48,21 +48,24 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
         AnchorWeek { index: 2, start_day: "2026-12-04", end_day: "2026-12-10", calls: 60, total_tokens: 60000000, cost_x10000: 300000, cache_saved_x10000: 900000, cache_hit_x10: 948, active_days: 4, is_current: true },
     ]
     let variants: Vec<ModelStat> = [
-        ModelStat { facts: empty_facts(), name: "gpt-6.3-astra (high)",
+        ModelStat { facts: empty_facts(), base_model: "gpt-6.3-astra", name: "gpt-6.3-astra (high)",
             calls: 60, single_task_calls: 60, tasks: 15, fresh_in: 1000000, cache_read: 9000000, out: 100000, thinking: 40000,
             cost_x10000: 300000, unpriced: 0, cache_hit_x10: 950, thinking_share_x10: 400,
             mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000, cost_per_1m_x10000: 3000,
-            ttft_p50_ms: 1200, tok_per_sec_x10: 650, tools_per_task_x10: 20 },
-        ModelStat { facts: empty_facts(), name: "gpt-6.3-astra (medium)",
+            ttft_p50_ms: 1200, tok_per_sec_x10: 650, tools_per_task_x10: 20,
+            cap_5h_x10000: 180000, cap_wk_x10000: 1200000, cap_samples: 4 },
+        ModelStat { facts: empty_facts(), base_model: "gpt-6.3-astra", name: "gpt-6.3-astra (medium)",
             calls: 50, single_task_calls: 50, tasks: 10, fresh_in: 1000000, cache_read: 9000000, out: 100000, thinking: 40000,
             cost_x10000: 200000, unpriced: 0, cache_hit_x10: 930, thinking_share_x10: 400,
             mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000, cost_per_1m_x10000: 3000,
-            ttft_p50_ms: 1400, tok_per_sec_x10: 600, tools_per_task_x10: 20 },
-        ModelStat { facts: empty_facts(), name: "gpt-6-luna (xhigh)",
+            ttft_p50_ms: 1400, tok_per_sec_x10: 600, tools_per_task_x10: 20,
+            cap_5h_x10000: 180000, cap_wk_x10000: 1200000, cap_samples: 4 },
+        ModelStat { facts: empty_facts(), base_model: "gpt-6-luna", name: "gpt-6-luna (xhigh)",
             calls: 10, single_task_calls: 10, tasks: 5, fresh_in: 1000000, cache_read: 9000000, out: 100000, thinking: 40000,
             cost_x10000: 100000, unpriced: 0, cache_hit_x10: 900, thinking_share_x10: 400,
             mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000, cost_per_1m_x10000: 3000,
-            ttft_p50_ms: 1600, tok_per_sec_x10: 550, tools_per_task_x10: 20 },
+            ttft_p50_ms: 1600, tok_per_sec_x10: 550, tools_per_task_x10: 20,
+            cap_5h_x10000: 54000, cap_wk_x10000: 190000, cap_samples: 4 },
     ]
     let behavior: Vec<BehaviorChangeRow> = [
         BehaviorChangeRow { prior_cost: 1000, recent_cost: 2000, model_name: "gpt-6.3-astra (high)",
@@ -103,8 +106,8 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
     ins.total_tool_failures = 0
     ins.cap = PoolCapacity { pool: "codex", intervals: 10, cap_5h_p50_x10000: 300000, cap_wk_p50_x10000: 1200000,
         cap_wk_min_x10000: 1150000, cap_wk_max_x10000: 1220000, weekly_demand_x10000: 300000, demand_pct: 25,
-        exhaustions: 0, verdict: "Comfortable at your pace", live_5h_x10000: 100000, live_5h_pct: 33,
-        anchored: true, month_mtd_x10000: 900000, month_cap_x10000: 5142857, month_pct: 18 }
+        exhaustions: 0, verdict: "Comfortable at your pace", live_5h_x10000: 100000, live_5h_cap_x10000: 300000, live_5h_pct: 33,
+        anchored: true, month_mtd_x10000: 900000, month_cap_x10000: 5142857, month_pct: 18, life_eff_wk_cap_x10000: 1200000 }
     ins.anchor_weeks = aw
     ins.hour_12_calls = [10, 20, 5, 2, 1, 2, 3, 4, 8, 12, 15, 18]
     ins.night_share_pct = 63
@@ -113,12 +116,11 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
     ins.anomaly_days = []
 
     let sample = ins.all_variant_models[0].clone()
-    let cap = ins.cap.clone()
-    assert weekly_fit(sample, cap, 400) == "✓ YES"
-    assert weekly_fit(sample, cap, 501) == "✕ NO"
+    assert weekly_fit(sample, 400) == "✓ YES"
+    assert weekly_fit(sample, 501) == "✕ NO"
     let mut_m = sample.clone()
     mut_m.tasks = 2
-    assert weekly_fit(mut_m, cap, 400) == "Est."
+    assert weekly_fit(mut_m, 400) == "Est."
 
     let html = render_codex_dashboard(s, ins)
     assert !html.contains("<script") && !html.contains("<table") && !html.contains("<details")

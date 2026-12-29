@@ -38,12 +38,11 @@ priv fn trend_mark(a: u64, b: u64, valid: bool, low_sample: bool) -> str {
 
 fn compare_value(m: ModelStat, key: str, ins: CodexInsightsBundle, demand: u64) -> (str, u64) {
     let f = m.facts
-    let cap = ins.cap
     let priced = m.unpriced == 0
     if key == "fit" {
-        let verdict = weekly_fit(m, cap, demand)
-        let fit = if m.mean_cost_task_x10000 > 0 && priced && cap.cap_wk_p50_x10000 > 0 {
-            fmt_count_ui(cap.cap_wk_p50_x10000 / m.mean_cost_task_x10000)
+        let verdict = weekly_fit(m, demand)
+        let fit = if m.mean_cost_task_x10000 > 0 && priced && m.cap_wk_x10000 > 0 {
+            fmt_count_ui(m.cap_wk_x10000 / m.mean_cost_task_x10000)
         } else { "—" }
         let tone = if verdict == "✓ YES" { "green" } else if verdict == "✕ NO" { "orange" } else { "purple" }
         return ("<div class='badge ${tone}'>${verdict}</div><div class='big space'>${fit}</div><small>tasks / Wk</small>", 0)
@@ -55,6 +54,10 @@ fn compare_value(m: ModelStat, key: str, ins: CodexInsightsBundle, demand: u64) 
         return (shown(fmt_money_ui(avg), priced), avg)
     }
     if key == "million" { return (shown(fmt_money_ui(m.cost_per_1m_x10000), priced), m.cost_per_1m_x10000) }
+    if key == "wkcap" {
+        let tag = if m.cap_samples < 2 && m.cap_wk_x10000 > 0 { " <span class='subtag'>Est.</span>" } else { "" }
+        return (shown("${fmt_money_ui(m.cap_wk_x10000)}${tag}", m.cap_wk_x10000 > 0), m.cap_wk_x10000)
+    }
     if key == "speed" { return (speed(m.tok_per_sec_x10), m.tok_per_sec_x10) }
     if key == "wait" { return (fmt_ms_human(m.ttft_p50_ms), m.ttft_p50_ms) }
     if key == "time" { return (fmt_ms_long(m.task_dur_p50_ms), m.task_dur_p50_ms) }
@@ -158,6 +161,7 @@ fn model(ins: CodexInsightsBundle, mut css: str) -> str {
     let costs = compare_metric(ins, "task", "Cost / task", demand)
     costs.push(compare_metric(ins, "call", "Cost / call", demand))
     costs.push(compare_metric(ins, "million", "Cost / 1M tokens", demand))
+    costs.push(compare_metric(ins, "wkcap", "Wk cap · measured", demand))
     html.push(card(Card { title: "API value", icon: "Usage", badge: "All · mean" }, costs))
     let times = compare_metric(ins, "speed", "Speed · tok/s", demand)
     times.push(compare_metric(ins, "wait", "First word", demand))

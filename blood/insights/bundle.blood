@@ -51,7 +51,7 @@ fn empty_codex_insights(cov_day: str, plan_name: str) -> CodexInsightsBundle {
     }
 }
 
-fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], hrows: [HistoryRow], drows: [DailyRow], crows: [CapRow], now_sec: u64, today_str: str, plan_name: str) -> CodexInsightsBundle needs { std.sys.Clock } {
+fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_rows: [PlanBreakdownRow], hrows: [HistoryRow], drows: [DailyRow], crows: [CapRow], now_sec: u64, today_str: str, plan_name: str) -> CodexInsightsBundle needs { std.sys.Clock } {
     let calls = scan.calls.view_of()
     let messages = scan.messages.view_of()
     let turns = scan.turns.view_of()
@@ -135,7 +135,8 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], hrows: [Histo
         tfi = tfi + 1
     }
 
-    let all_variant_models = build_model_stats(calls, tools, messages, turns)
+    let model_caps = build_model_caps(breakdown_rows, calls)
+    let all_variant_models = build_model_stats(calls, tools, messages, turns, model_caps)
     let vi: u64 = 0
     while vi < all_variant_models.len() {
         let m = all_variant_models[vi].clone()
@@ -146,21 +147,29 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], hrows: [Histo
         vi = vi + 1
     }
 
-    let meter_weeks = build_meter_weeks(hrows, plan_rows, calls, now_sec)
-    let behavior_rows = build_behavior_changes(calls, messages, turns, p7_start, r7_start, cov_day)
-    let peak_bands = build_peak_bands(calls, messages, turns)
-
     let cap = build_pool_capacity(crows, hrows, recent_7d.cost_x10000)
-    cap.live_5h_x10000 = live_5h_x
-    cap.live_5h_pct = if cap.cap_5h_p50_x10000 > 0 {
-        (live_5h_x * 100 + cap.cap_5h_p50_x10000 / 2) / cap.cap_5h_p50_x10000
+    let (live_5h_q_x10, live_5h_eff_cap) = weighted_quota_usage(calls, cut_5h, now_sec + 1, model_caps, cap.cap_5h_p50_x10000, true)
+    let (_life_q_x10, life_eff_wk_cap) = weighted_quota_usage(calls, 0, 0, model_caps, cap.cap_wk_p50_x10000, false)
+    let mtd_start_sec = if (try std.time.parse_date(mtd_start)).ok() is .Some(md) {
+        let d0 = std.time.days_from_civil(md)
+        if d0 * 86400 > 19800 { (d0 * 86400 - 19800).to_u64() } else { 0 }
     } else { 0 }
+    let (_mtd_q_x10, mtd_eff_wk_cap) = weighted_quota_usage(calls, mtd_start_sec, now_sec + 1, model_caps, life_eff_wk_cap, false)
+
+    cap.live_5h_x10000 = live_5h_x
+    cap.live_5h_cap_x10000 = live_5h_eff_cap
+    cap.live_5h_pct = (live_5h_q_x10 + 5) / 10
     cap.anchored = anchor_5h
+    cap.life_eff_wk_cap_x10000 = life_eff_wk_cap
     let month_x = month_mtd.cost_x10000
-    let month_cap = (cap.cap_wk_p50_x10000 * days_in_month(cov_day) + 3) / 7
+    let month_cap = (mtd_eff_wk_cap * days_in_month(cov_day) + 3) / 7
     cap.month_mtd_x10000 = month_x
     cap.month_cap_x10000 = month_cap
     cap.month_pct = if month_cap > 0 { (month_x * 100 + month_cap / 2) / month_cap } else { 0 }
+
+    let meter_weeks = build_meter_weeks(hrows, plan_rows, calls, now_sec, model_caps, cap.cap_wk_p50_x10000)
+    let behavior_rows = build_behavior_changes(calls, messages, turns, p7_start, r7_start, cov_day)
+    let peak_bands = build_peak_bands(calls, messages, turns)
 
     let anchor_weeks = build_anchor_weeks(drows)
     let (hour_12_calls, night_share_pct) = build_rhythm_pattern(calls)

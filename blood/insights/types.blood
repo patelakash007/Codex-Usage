@@ -4,6 +4,7 @@ namespace codex_usage
 
 pub struct ModelStat {
     pub facts: VariantFacts
+    pub base_model: str
     pub name: str
     pub calls: u64
     pub single_task_calls: u64
@@ -22,6 +23,16 @@ pub struct ModelStat {
     pub ttft_p50_ms: u64
     pub tok_per_sec_x10: u64
     pub tools_per_task_x10: u64
+    pub cap_5h_x10000: u64
+    pub cap_wk_x10000: u64
+    pub cap_samples: u64
+}
+
+@derive(Copy)
+pub struct ModelCap {
+    pub cap_5h_x10000: u64
+    pub cap_wk_x10000: u64
+    pub samples: u64
 }
 
 pub struct ToolCatStat {
@@ -64,6 +75,8 @@ pub struct MeterCycle {
     pub tasks: u64
     pub total_tokens: u64
     pub cost_x10000: u64
+    pub eff_cap_wk_x10000: u64
+    pub quota_pct_x10: u64
     pub cache_hit_x10: u64
     pub thinking_share_x10: u64
     pub avg_cost_task_x10000: u64
@@ -149,11 +162,13 @@ pub struct PoolCapacity {
     pub exhaustions: u64
     pub verdict: str
     pub live_5h_x10000: u64
+    pub live_5h_cap_x10000: u64
     pub live_5h_pct: u64
     pub anchored: bool
     pub month_mtd_x10000: u64
     pub month_cap_x10000: u64
     pub month_pct: u64
+    pub life_eff_wk_cap_x10000: u64
 }
 
 pub struct TaskInsights {

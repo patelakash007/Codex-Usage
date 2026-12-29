@@ -89,7 +89,7 @@ Additional precision rules:
   - Under the hood, judges lifetime averages across weekly task fit, cache hit rate, context/fresh input efficiency, cost/task, cost/call, thinking share, and responsiveness.
   - On screen, shows only a clean verdict pill (**`✓ YES`**, **`✕ NO`**, or **`Est.`**) + estimated weekly tasks (`tasks/wk`) — never exposing messy rule formulas.
 - **Visual 3-Way Comparison Cards Below (`A` vs `B` vs `C` bars & pills):**
-  - **Cost:** Cost per task & cost per call (plus cost/1M).
+  - **Cost & Cap:** Cost per task, cost per call, cost/1M, and each model's **measured weekly cap (`Wk cap · measured`)** from `plan_breakdown.csv` (so boosts and quota traps surface live without hardcoding multipliers).
   - **Output & Thinking:** Output per task/call & thinking tokens used / %.
   - **Cache & TTL:** Cache hit rate, whether cache is **improving or dropping (`↑`/`↓`)**, and observed **Cache TTL** window (`Est.` when sparse).
   - **Speed & Latency:** Generation speed (`tok/s`), first-word wait, time per task.

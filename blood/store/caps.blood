@@ -22,6 +22,7 @@ struct CapCheck {
     scope: str
     plan: str
     rate: str
+    model: str
     tokens: u64
     unpriced: u64
     cost_x10000: u64
@@ -48,6 +49,7 @@ fn reading_check(row: HistoryRow, short: bool) -> Option<CapCheck> {
         scope: row.scope.clone(),
         plan: row.plan.clone(),
         rate: row.rate_id.clone(),
+        model: "",
         tokens: row.lifetime_total_tokens,
         unpriced: row.lifetime_unpriced,
         cost_x10000: row.lifetime_api_usd_x10000,
@@ -59,7 +61,7 @@ fn reading_check(row: HistoryRow, short: bool) -> Option<CapCheck> {
 
 fn same_cap_window(a: CapCheck, b: CapCheck) -> bool {
     if a.scope != b.scope || a.plan != b.plan || a.rate != b.rate || a.rate == "" { return false }
-    if a.minutes != b.minutes || a.unpriced != b.unpriced { return false }
+    if a.model != b.model || a.minutes != b.minutes || a.unpriced != b.unpriced { return false }
     let reset_diff = if a.reset > b.reset { a.reset - b.reset } else { b.reset - a.reset }
     if reset_diff > 30 { return false }
     a.tokens <= b.tokens && a.cost_x10000 <= b.cost_x10000 && a.used_x1e8 <= b.used_x1e8
@@ -136,11 +138,13 @@ fn rollout_cap_checks(scan: CodexScanData, short: bool, rate_id: str) -> Vec<Cap
         if reset > 0 && used <= 100000000 {
             let t = std.time.Timestamp { ns: q.ts_sec.to_i64() * 1000000000 }
             let stamp = local_stamp(t, "%Y-%m-%d %H:%M:%S")
+            let model_name = if q.call_index < scan.calls.len() { scan.calls[q.call_index].model.clone() } else { "" }
             checks.push(CapCheck {
                 stamp: stamp,
                 scope: "${q.session_number}",
                 plan: if q.plan == "" { "unknown" } else { q.plan.clone() },
                 rate: rate_id.clone(),
+                model: model_name,
                 tokens: cum.tokens,
                 unpriced: cum.unpriced,
                 cost_x10000: micro_to_x10000(cum.cost_micro),
@@ -249,9 +253,9 @@ fn build_cap_history(history_rows: [HistoryRow], scan: CodexScanData, existing: 
 
 test "cap intervals require meaningful spend and quota movement" {
     let checks: Vec<CapCheck> = [
-        CapCheck { stamp: "2026-12-27 10:00:00", scope: "a", plan: "plus", rate: "r", tokens: 0, unpriced: 0, cost_x10000: 0, used_x1e8: 0, reset: 1000, minutes: 300 },
-        CapCheck { stamp: "2026-12-27 10:10:00", scope: "a", plan: "plus", rate: "r", tokens: 100, unpriced: 0, cost_x10000: 10000, used_x1e8: 5000000, reset: 1000, minutes: 300 },
-        CapCheck { stamp: "2026-12-27 10:20:00", scope: "a", plan: "plus", rate: "r", tokens: 200, unpriced: 0, cost_x10000: 10000, used_x1e8: 12000000, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "2026-12-27 10:00:00", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 0, unpriced: 0, cost_x10000: 0, used_x1e8: 0, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "2026-12-27 10:10:00", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 100, unpriced: 0, cost_x10000: 10000, used_x1e8: 5000000, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "2026-12-27 10:20:00", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 200, unpriced: 0, cost_x10000: 10000, used_x1e8: 12000000, reset: 1000, minutes: 300 },
     ]
     let out = Vec.new<CapPoint>()
     collect_cap_checks(checks.view_of(), "short", mut out)
@@ -259,9 +263,9 @@ test "cap intervals require meaningful spend and quota movement" {
     assert out[0].cap_x10000 == 200000
     assert out[0].points_x10000 == 50000
     let off: Vec<CapCheck> = [
-        CapCheck { stamp: "a", scope: "a", plan: "plus", rate: "r", tokens: 0, unpriced: 0, cost_x10000: 0, used_x1e8: 0, reset: 1000, minutes: 300 },
-        CapCheck { stamp: "b", scope: "a", plan: "plus", rate: "r", tokens: 100, unpriced: 0, cost_x10000: 0, used_x1e8: 5000000, reset: 1000, minutes: 300 },
-        CapCheck { stamp: "c", scope: "a", plan: "plus", rate: "r", tokens: 200, unpriced: 0, cost_x10000: 10000, used_x1e8: 10000000, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "a", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 0, unpriced: 0, cost_x10000: 0, used_x1e8: 0, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "b", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 100, unpriced: 0, cost_x10000: 0, used_x1e8: 5000000, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "c", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 200, unpriced: 0, cost_x10000: 10000, used_x1e8: 10000000, reset: 1000, minutes: 300 },
     ]
     let out2 = Vec.new<CapPoint>()
     collect_cap_checks(off.view_of(), "short", mut out2)

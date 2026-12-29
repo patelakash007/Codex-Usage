@@ -16,7 +16,8 @@ fn active_cycle(pairing: MeterWeekPair) -> bool {
 fn cycle_tile(w: MeterWeekPair, cap: PoolCapacity, label: str, shade: str, valid: bool) -> str {
     let ok = valid && active_cycle(w)
     let cost = w.current.cost_x10000
-    let body = metered(label, cost, cap.cap_wk_p50_x10000, shade, ok)
+    let eff_cap = if w.current.eff_cap_wk_x10000 > 0 { w.current.eff_cap_wk_x10000 } else { cap.cap_wk_p50_x10000 }
+    let body = metered(label, cost, eff_cap, shade, ok)
     if ok {
         let prev = shown(fmt_money_ui(w.prior_matched.cost_x10000), w.completed.len() > 0)
         body.push("<div class='row space'><span class='chip'>${fmt_hours_human(w.matched_hours)} in</span><small>Prior · same time <b>${prev}</b></small></div>")
@@ -39,15 +40,15 @@ fn short_stamp(s: str) -> str {
 fn history_strip(w: MeterWeekPair, name: str, cap: u64, shade: str) -> str {
     let n = w.completed.len()
     if n == 0 { return "" }
-    let cap_lbl = shown(fmt_money_ui(cap), cap > 0)
-    let html = "<div class='row space'><h3>${name}</h3><small>${cap_lbl} cap</small></div>"
+    let html = "<div class='row space'><h3>${name}</h3><small>Model-weighted</small></div>"
     let start = if n > 4 { n - 4 } else { 0 }
     let i = n
     while i > start {
         i = i - 1
         let c = w.completed[i]
-        let pct = pct_x10_ratio(c.cost_x10000, cap)
-        let pct_s = shown(fmt_pct_x10(pct), cap > 0)
+        let c_cap = if c.eff_cap_wk_x10000 > 0 { c.eff_cap_wk_x10000 } else { cap }
+        let pct = if c.quota_pct_x10 > 0 { c.quota_pct_x10 } else { pct_x10_ratio(c.cost_x10000, c_cap) }
+        let pct_s = shown(fmt_pct_x10(pct), c_cap > 0)
         let span = "${short_stamp(c.start_label)} – ${short_stamp(c.end_label)}"
         html.push(bar(span, "${fmt_money_ui(c.cost_x10000)} · ${pct_s}", pct, shade))
     }
@@ -58,13 +59,14 @@ fn usage(ins: CodexInsightsBundle, history: HistorySummary) -> str {
     let g = ins.cap
     let w = ins.meter_weeks
     let valid = ins.has_scan
-    let html = heading("Usage", "API value · Est.")
+    let html = heading("Usage", "Model-weighted · Est.")
 
     let weekly = cycle_tile(w, g, "Codex", "violet", valid)
     html.push(card(Card { title: "Weekly limit", icon: "Usage", badge: "Wk · meter" }, weekly))
 
     let label = if g.anchored { "Codex" } else { "Codex · rolling" }
-    let burst = metered(label, g.live_5h_x10000, g.cap_5h_p50_x10000, "violet", valid)
+    let cap_5h = if g.live_5h_cap_x10000 > 0 { g.live_5h_cap_x10000 } else { g.cap_5h_p50_x10000 }
+    let burst = metered(label, g.live_5h_x10000, cap_5h, "violet", valid)
     burst.push("<div class='two space'>${stat(fmt_money_ui(history.usd_5h_p50_x10000), "Typical · last 5h")}${stat(fmt_money_ui(history.usd_5h_peak_x10000), "Peak · last 5h")}</div>")
     html.push(card(Card { title: "Speed breaker", icon: "bolt", badge: "5h" }, burst))
 
@@ -74,11 +76,13 @@ fn usage(ins: CodexInsightsBundle, history: HistorySummary) -> str {
     html.push(card(Card { title: "Month to date", icon: "time", badge: "Mo · Est." }, month))
 
     let life = ins.lifetime
-    let tokens = allowance("All", life.total_tokens, rounded_mean(g.cap_wk_p50_x10000 * period_days(ins), 7), life, true, "violet")
+    let life_wk_cap = if g.life_eff_wk_cap_x10000 > 0 { g.life_eff_wk_cap_x10000 } else { g.cap_wk_p50_x10000 }
+    let cur_wk_cap = if w.current.eff_cap_wk_x10000 > 0 { w.current.eff_cap_wk_x10000 } else { g.cap_wk_p50_x10000 }
+    let tokens = allowance("All", life.total_tokens, rounded_mean(life_wk_cap * period_days(ins), 7), life, true, "violet")
     tokens.push(allowance("Mo", ins.month_mtd.total_tokens, g.month_cap_x10000, life, true, "teal"))
     let wk_on = active_cycle(w)
-    tokens.push(allowance("Wk", w.current.total_tokens, g.cap_wk_p50_x10000, life, valid && wk_on, "pink"))
-    tokens.push(allowance("5h", ins.live_5h_tokens, g.cap_5h_p50_x10000, life, valid, "peach"))
+    tokens.push(allowance("Wk", w.current.total_tokens, cur_wk_cap, life, valid && wk_on, "pink"))
+    tokens.push(allowance("5h", ins.live_5h_tokens, cap_5h, life, valid, "peach"))
     html.push(card(Card { title: "Token budget", icon: "pie", badge: "Used / Est." }, tokens))
 
     if valid {

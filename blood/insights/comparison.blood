@@ -149,13 +149,14 @@ fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [Cod
     stats
 }
 
-// Weekly limit only; requires >=2x weekly headroom plus at least four
-// Codex-calibrated efficiency and responsiveness signals.
-fn weekly_fit(m: ModelStat, cap: PoolCapacity, demand: u64) -> str {
-    if m.calls < 50 || m.tasks < 10 || m.unpriced > 0 || cap.intervals < 3
-        || m.mean_cost_task_x10000 == 0 || cap.cap_wk_p50_x10000 == 0 || demand == 0
+// Weekly limit only; uses each model's own measured weekly cap (from
+// plan_breakdown.csv) so boosts and traps are reflected honestly without
+// hardcoding multipliers. Requires >=2x weekly headroom plus >=4 signals.
+fn weekly_fit(m: ModelStat, demand: u64) -> str {
+    let budget = m.cap_wk_x10000
+    if m.calls < 50 || m.tasks < 10 || m.unpriced > 0 || budget == 0
+        || m.mean_cost_task_x10000 == 0 || demand == 0
         || m.ttft_p50_ms == 0 || m.tok_per_sec_x10 == 0 || m.task_dur_p50_ms == 0 { return "Est." }
-    let budget = cap.cap_wk_p50_x10000
     let weekly_fit_tasks = budget / m.mean_cost_task_x10000
     if weekly_fit_tasks < demand * 2 { return "✕ NO" }
     let score: u64 = 0
@@ -214,26 +215,23 @@ test "variant facts attribute single-model tasks and tools" {
     assert facts.tools.len() == 1 && facts.tools[0].category == "Terminal"
 }
 
-test "weekly fit requires enough data and separates yes from no" {
+test "weekly fit uses each model's own measured weekly cap" {
     let m = ModelStat {
-        facts: empty_facts(), name: "m · high",
+        facts: empty_facts(), base_model: "m", name: "m · high",
         calls: 60, single_task_calls: 60, tasks: 15, fresh_in: 1000000, cache_read: 9000000,
         out: 100000, thinking: 40000, cost_x10000: 300000, unpriced: 0,
         cache_hit_x10: 950, thinking_share_x10: 400,
         mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000,
         cost_per_1m_x10000: 3000, ttft_p50_ms: 1200, tok_per_sec_x10: 650,
         tools_per_task_x10: 20,
+        cap_5h_x10000: 180000, cap_wk_x10000: 1200000, cap_samples: 3,
     }
-    let cap = PoolCapacity {
-        pool: "codex", intervals: 10, cap_5h_p50_x10000: 300000, cap_wk_p50_x10000: 1200000,
-        cap_wk_min_x10000: 1150000, cap_wk_max_x10000: 1220000, weekly_demand_x10000: 300000,
-        demand_pct: 25, exhaustions: 0, verdict: "Comfortable at your pace",
-        live_5h_x10000: 100000, live_5h_pct: 33, anchored: true,
-        month_mtd_x10000: 900000, month_cap_x10000: 5142857, month_pct: 18,
-    }
-    assert weekly_fit(m, cap, 400) == "✓ YES"
-    assert weekly_fit(m, cap, 501) == "✕ NO"
+    assert weekly_fit(m, 400) == "✓ YES"
+    assert weekly_fit(m, 501) == "✕ NO"
+    let no_cap = m.clone()
+    no_cap.cap_wk_x10000 = 0
+    assert weekly_fit(no_cap, 400) == "Est."
     let mut_m = m.clone()
     mut_m.tasks = 2
-    assert weekly_fit(mut_m, cap, 400) == "Est."
+    assert weekly_fit(mut_m, 400) == "Est."
 }
