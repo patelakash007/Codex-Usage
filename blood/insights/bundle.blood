@@ -14,6 +14,7 @@ fn empty_codex_insights(cov_day: str, plan_name: str) -> CodexInsightsBundle {
         prev_month: empty_period_slice("Last month"),
         lifetime: empty_period_slice("Lifetime"),
         live_5h_tokens: 0,
+        live_5h_priced: TokenMix { tokens: 0, micro: 0 },
         live_5h_stamp: "",
         all_variant_models: [],
         meter_weeks: MeterWeekPair {
@@ -82,7 +83,7 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
     let short_reset: u64 = if hrows.len() > 0 { hrows[hrows.len() - 1].short_reset } else { 0 }
     let (cut_5h, anchor_5h) = burst_cutoff_epoch(short_reset, now_sec)
     let live_5h_tokens: u64 = 0
-    let live_5h_micro: u64 = 0
+    let live_5h_priced = TokenMix { tokens: 0, micro: 0 }
 
     let unpriced: u64 = 0
     let p_u50: u64 = 0
@@ -94,17 +95,17 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
         let c = calls[ci]
         if c.ts_sec >= cut_5h && c.ts_sec <= now_sec {
             live_5h_tokens = live_5h_tokens + c.total
-            live_5h_micro = live_5h_micro + c.cost_micro
+            add_priced_call(mut live_5h_priced, c)
         }
         if !c.known_price { unpriced = unpriced + 1 }
-        let tot_in = c.fresh_in + c.cache_read
-        if tot_in < 50000 { p_u50 = p_u50 + 1 }
-        else if tot_in < 100000 { p_50_100 = p_50_100 + 1 }
-        else if tot_in < 200000 { p_100_200 = p_100_200 + 1 }
+        let size = prompt_stratum(c.fresh_in + c.cache_read)
+        if size == 0 { p_u50 = p_u50 + 1 }
+        else if size == 1 { p_50_100 = p_50_100 + 1 }
+        else if size == 2 { p_100_200 = p_100_200 + 1 }
         else { p_o200 = p_o200 + 1 }
         ci = ci + 1
     }
-    let live_5h_x = micro_to_x10000(live_5h_micro)
+    let live_5h_x = micro_to_x10000(live_5h_priced.micro)
 
     let all_tps = Vec.new<u64>()
     let mi: u64 = 0
@@ -228,6 +229,7 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
         prev_month: prev_month,
         lifetime: lifetime,
         live_5h_tokens: live_5h_tokens,
+        live_5h_priced: live_5h_priced,
         live_5h_stamp: fmt_epoch_short(now_sec),
         all_variant_models: all_variant_models,
         meter_weeks: meter_weeks,

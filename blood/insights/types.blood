@@ -13,10 +13,11 @@ pub struct ModelStat {
     pub cache_read: u64
     pub out: u64
     pub thinking: u64
-    pub cost_x10000: u64
+    pub cost_micro: u64
     pub unpriced: u64
     pub cache_hit_x10: u64
     pub thinking_share_x10: u64
+    pub task_cost_micro: u64
     pub mean_cost_task_x10000: u64
     pub task_dur_p50_ms: u64
     pub cost_per_1m_x10000: u64
@@ -43,6 +44,12 @@ pub struct ToolCatStat {
     pub median_ms: u64
 }
 
+@derive(Copy)
+pub struct TokenMix {
+    pub tokens: u64
+    pub micro: u64
+}
+
 pub struct PeriodSlice {
     pub label: str
     pub start_day: str
@@ -56,6 +63,7 @@ pub struct PeriodSlice {
     pub thinking: u64
     pub visible: u64
     pub total_tokens: u64
+    pub priced: TokenMix
     pub cost_x10000: u64
     pub uncached_x10000: u64
     pub cache_saved_x10000: u64
@@ -75,6 +83,7 @@ pub struct MeterCycle {
     pub calls: u64
     pub tasks: u64
     pub total_tokens: u64
+    pub priced: TokenMix
     pub cost_x10000: u64
     pub eff_cap_wk_x10000: u64
     pub quota_pct_x10: u64
@@ -202,6 +211,7 @@ pub struct CodexInsightsBundle {
     pub prev_month: PeriodSlice
     pub lifetime: PeriodSlice
     pub live_5h_tokens: u64
+    pub live_5h_priced: TokenMix
     pub live_5h_stamp: str
     pub all_variant_models: Vec<ModelStat>
     pub meter_weeks: MeterWeekPair

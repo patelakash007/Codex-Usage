@@ -25,9 +25,9 @@ fn cycle_tile(w: MeterWeekPair, label: str, shade: str, valid: bool) -> str {
     body
 }
 
-fn allowance(label: str, tokens: u64, budget: u64, spent: u64, life: PeriodSlice, valid: bool, shade: str) -> str {
-    let estimate = if tokens > 0 && spent > 0 { mul_div_u64(budget, tokens, spent) }
-        else { mul_div_u64(budget, life.total_tokens, life.cost_x10000) }
+fn allowance(label: str, tokens: u64, budget: u64, priced: TokenMix, life: TokenMix, valid: bool, shade: str) -> str {
+    let mix = if tokens == 0 { life } else { priced }
+    let estimate = if valid { token_allowance(budget, mix) } else { 0 }
     let used = shown(fmt_compact_u64(tokens), valid)
     let available = shown(fmt_compact_u64(estimate), estimate > 0)
     bar(label, "${used} / ${available}", if valid { pct_x10_ratio(tokens, estimate) } else { 0 }, shade)
@@ -41,7 +41,7 @@ fn short_stamp(s: str) -> str {
 fn history_strip(w: MeterWeekPair, name: str, shade: str) -> str {
     let n = w.completed.len()
     if n == 0 { return "" }
-    let html = "<div class='row space'><h3>${name}</h3><small>Phone · Est.</small></div>"
+    let html = "<div class='row space'><h3>${name}</h3><small>Phone · used / cap · Est.</small></div>"
     let start = if n > 4 { n - 4 } else { 0 }
     let i = n
     while i > start {
@@ -49,9 +49,10 @@ fn history_strip(w: MeterWeekPair, name: str, shade: str) -> str {
         let c = w.completed[i]
         let c_cap = c.eff_cap_wk_x10000
         let pct = c.quota_pct_x10
+        let cap_s = shown(fmt_money_ui(c_cap), c_cap > 0)
         let pct_s = shown(fmt_pct_x10(pct), c_cap > 0)
         let span = "${short_stamp(c.start_label)} – ${short_stamp(c.end_label)}"
-        html.push(bar(span, "${fmt_money_ui(c.cost_x10000)} · ${pct_s}", pct, shade))
+        html.push(bar(span, "${fmt_money_ui(c.cost_x10000)} / ${cap_s} · ${pct_s}", pct, shade))
         if c.account_pct_x10 is .Some(actual) {
             html.push(bar("Account", fmt_pct_x10(actual), actual, "teal"))
         }
@@ -82,11 +83,11 @@ fn usage(ins: CodexInsightsBundle, history: HistorySummary) -> str {
     let life = ins.lifetime
     let life_wk_cap = g.life_eff_wk_cap_x10000
     let cur_wk_cap = w.current.eff_cap_wk_x10000
-    let tokens = allowance("All", life.total_tokens, rounded_mean(life_wk_cap * period_days(ins), 7), life.cost_x10000, life, true, "violet")
-    tokens.push(allowance("Mo", ins.month_mtd.total_tokens, g.month_cap_x10000, g.month_mtd_x10000, life, true, "teal"))
+    let tokens = allowance("All", life.total_tokens, rounded_mean(life_wk_cap * period_days(ins), 7), life.priced, life.priced, true, "violet")
+    tokens.push(allowance("Mo", ins.month_mtd.total_tokens, g.month_cap_x10000, ins.month_mtd.priced, life.priced, true, "teal"))
     let wk_on = active_cycle(w)
-    tokens.push(allowance("Wk", w.current.total_tokens, cur_wk_cap, w.current.cost_x10000, life, valid && wk_on, "pink"))
-    tokens.push(allowance("5h", ins.live_5h_tokens, cap_5h, g.live_5h_x10000, life, valid, "peach"))
+    tokens.push(allowance("Wk", w.current.total_tokens, cur_wk_cap, w.current.priced, life.priced, valid && wk_on, "pink"))
+    tokens.push(allowance("5h", ins.live_5h_tokens, cap_5h, ins.live_5h_priced, life.priced, valid, "peach"))
     html.push(card(Card { title: "Token budget", icon: "pie", badge: "Used / Est." }, tokens))
 
     if valid {
@@ -123,7 +124,7 @@ fn usage(ins: CodexInsightsBundle, history: HistorySummary) -> str {
     watch.push(stat(fmt_count_ui(g.exhaustions), "Wk · limit hits"))
     watch.push(stat(fmt_count_ui(ins.reset_credits), "Reset credits"))
     watch.push(stat(fmt_count_ui(ins.discoveries.refills.refills), "Refills · Est."))
-    watch.push(stat(fmt_count_ui(g.intervals), "Cap checks"))
+    watch.push(stat(fmt_count_ui(g.intervals), "Wk · cap checks"))
     watch.push("</div>")
     html.push(card(Card { title: "Cap watch", icon: "Behaviour", badge: "Wk · 5h" }, watch))
     html

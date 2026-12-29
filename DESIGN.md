@@ -75,13 +75,13 @@ Because OpenAI Codex differs from Antigravity, the UI must honor these exact mec
 - **Weekly limit (`Wk` — Real Limit):** Visual utilization meter against the current cycle's **model-weighted cap**, elapsed cycle time (`12h in`), and comparison vs. the real prior closed cycle at the same mark.
 - **Speed breaker (`5h`):** Compact burst utilization against the 5h model-weighted cap, plus Typical and Peak last-5h pills.
 - **Month to date (`Mo`):** Utilization and monthly pace against the model-weighted monthly cap.
-- **Token budget (`Used / Est.`):** Visual comparison of estimated total token allowance vs. tokens actually used across `All`, `Mo`, `Wk`, and `5h`. Use each period’s observed tokens per dollar and the lifetime blend for idle periods.
-- **Closed cycles (`Wk · vs cap`):** Real non-overlapping closed cycles from `plan_history.csv` (`start_utc..end_utc`, respecting shortened reset-credit windows) with model-weighted phone estimates. A separate account bar appears only when accounting covers the full closed cycle.
-- **Cap watch (`Wk · 5h`):** Historical limit-change check (`Earlier 5 → Latest 5`), weekly limit hits, reset credits, refills (`Est.`), and cap checks.
+- **Token budget (`Used / Est.`):** Visual comparison of estimated total token allowance vs. tokens actually used across `All`, `Mo`, `Wk`, and `5h`. Count all tokens used. Estimate tokens per dollar from priced calls in the same period. Use the lifetime blend only for idle periods.
+- **Closed cycles (`Wk · vs cap`):** Real non-overlapping closed cycles from `plan_history.csv` (`start_utc..end_utc`, respecting shortened reset-credit windows) with phone spend, the effective cap for that cycle’s model mix and estimated utilization. A separate account bar appears only when accounting covers the full closed cycle.
+- **Cap watch (`Wk · 5h`):** Historical limit-change check (`Earlier 5 → Latest 5`), weekly limit hits, reset credits, refills (`Est.`), and weekly cap checks.
 
 ### Tab 3 — `Behaviour` (`Prior 7d` vs. `Now 7d` · Gut-Feeling Tester)
 - **Per-model shift cards (`Prior 7d → Now 7d`):** Native variant selector + two-number comparison pills with directional symbols for every active `model (effort)` variant:
-  - Speed (`tok/s`, matched on 12 bands), First word (TTFT on the first request, labeled `IST` when matched only by traffic band), Thinking (matched on 12 bands), Output / call, Input / call, Cache hit, **`Time / reply`** (`AgentMessage`), **`Time / task`** (`task_complete`), API value, and Cost / task.
+  - Speed (`tok/s`, matched on 12 bands using the same input ranges as Pattern), First word (TTFT on the first request, labeled `IST` when matched only by traffic band), Thinking (matched on 12 bands), Output / call, Input / call, Cache hit, **`Time / reply`** (`AgentMessage`), **`Time / task`** (`task_complete`), API value, and Cost / task.
   - Badge: `✓ STEADY`, `⚡ SHIFT`, `Mix shift`, or `Est.` when matched coverage is limited.
 - **Traffic bands (`All · IST`):** Clearly separates `US peak (18–04)`, `India day (09–18)`, and `Off-peak (04–09)` first-word latency and streaming speed.
 
@@ -102,6 +102,7 @@ Because OpenAI Codex differs from Antigravity, the UI must honor these exact mec
   - A partial scan or fewer than two direct weekly samples gives `Est.`. Otherwise the verdict checks ≥2× lifetime weekly task fit plus Codex-calibrated cache, context, cost/call, thinking/headroom, streaming speed/TTFT, and turn duration.
   - On screen, shows only a clean verdict pill (**`✓ YES`**, **`✕ NO`**, or **`Est.`**) + estimated weekly tasks (`tasks / Wk`) — never exposing messy rule formulas.
 - **Visual 3-Way Comparison Cards Below (`A` vs. `B` vs. `C` bars & pills):**
+  - Share a scale across all selectable variants for each metric. Use 100% for percentages and the largest observed value for other bars.
   - **API value:** Cost / task, Cost / call, Cost / 1M tokens, **`Wk cap · measured`** and **`5h cap · Est.`**. Each comes from its own window.
   - **Response:** Streaming speed (`tok/s`), First word, Time / task.
   - **Output:** Output / call, Output / task, Thinking tokens, Thinking share.

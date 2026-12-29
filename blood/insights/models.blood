@@ -123,9 +123,8 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
     for mk in accs.keys_view() {
         if accs.get_view(mk) is .Some(a) {
             let tasks = task_counts.lookup(mk) ?? 0
-            let mean_task_cost = if tasks > 0 { rounded_mean(task_cost_sums.lookup(mk) ?? 0, tasks * 100) } else { 0 }
+            let task_cost = task_cost_sums.lookup(mk) ?? 0
             let m_tools = model_tools.lookup(mk) ?? 0
-            let cost_x = micro_to_x10000(a.cost_micro)
             let cost_1m = if a.total_tokens > 0 {
                 (a.cost_micro * 10000 + a.total_tokens / 2) / a.total_tokens
             } else { 0 }
@@ -144,11 +143,12 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
                 cache_read: a.cache_read,
                 out: a.out,
                 thinking: a.thinking,
-                cost_x10000: cost_x,
+                cost_micro: a.cost_micro,
                 unpriced: a.unpriced,
                 cache_hit_x10: cache_hit_pct_x10(a.fresh_in, a.cache_read),
                 thinking_share_x10: pct_x10_ratio(a.thinking, a.out),
-                mean_cost_task_x10000: mean_task_cost,
+                task_cost_micro: task_cost,
+                mean_cost_task_x10000: rounded_mean(task_cost, tasks * 100),
                 task_dur_p50_ms: median_u64(walls),
                 cost_per_1m_x10000: cost_1m,
                 ttft_p50_ms: median_u64(ttfts),

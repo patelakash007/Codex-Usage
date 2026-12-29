@@ -6,6 +6,7 @@ fn empty_meter_cycle() -> MeterCycle {
     MeterCycle {
         account_pct_x10: .None, start_label: "", end_label: "", elapsed_hours: 0, complete: false,
         calls: 0, tasks: 0, total_tokens: 0, cost_x10000: 0,
+        priced: TokenMix { tokens: 0, micro: 0 },
         eff_cap_wk_x10000: 0, quota_pct_x10: 0,
         cache_hit_x10: 0, thinking_share_x10: 0, avg_cost_task_x10000: 0,
     }
@@ -19,7 +20,7 @@ fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, co
     let out_t: u64 = 0
     let think: u64 = 0
     let total: u64 = 0
-    let cost_m: u64 = 0
+    let priced = TokenMix { tokens: 0, micro: 0 }
     let i: u64 = 0
     while i < calls.len() {
         let c = calls[i]
@@ -31,11 +32,11 @@ fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, co
             out_t = out_t + c.out
             think = think + c.thinking
             total = total + c.total
-            cost_m = cost_m + c.cost_micro
+            add_priced_call(mut priced, c)
         }
         i = i + 1
     }
-    let cost_x = micro_to_x10000(cost_m)
+    let cost_x = micro_to_x10000(priced.micro)
     let tasks = task_set.len()
     let elapsed_h = if end_sec > start_sec { (end_sec - start_sec) / 3600 } else { 0 }
     let (q_pct_x10, eff_cap) = weighted_quota_usage(calls, start_sec, end_sec, model_caps, fallback_wk_cap, false)
@@ -48,6 +49,7 @@ fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, co
         calls: n_calls,
         tasks: tasks,
         total_tokens: total,
+        priced: priced,
         cost_x10000: cost_x,
         eff_cap_wk_x10000: eff_cap,
         quota_pct_x10: q_pct_x10,

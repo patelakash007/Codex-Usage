@@ -39,9 +39,10 @@ Never port assumptions blindly from `Agy-usage`. OpenAI Codex behaves differentl
 
 4. **Reasoning efforts & Codex variants:**
    - Codex exposes **5 reasoning efforts** (`low`, `medium`, `high`, `xhigh`, `max`) plus `(default)` when absent in `turn_context`, along with internal/fallback slugs (`codex-auto-review`, `gpt-reserve`).
-   - Always display `model (effort)`. Show `Default` and track `Max` explicitly—never lump `(default)` calls into `Max`. Keep unpriced models visible in call/token counts and mark dollar totals `priced only`.
+   - Always display `model (effort)`. Show `Default` and track `Max` explicitly—never lump `(default)` calls into `Max`. Keep unpriced models visible in call/token counts and mark dollar totals `priced only`. Estimate token budgets using matched priced tokens and micro-USD spend. Use the lifetime mix only for idle windows. Compute whole tasks per week from single-variant task spend in micro-USD.
 
 5. **Per-call vs. per-message vs. per-turn telemetry:**
+   - Share `prompt_stratum` between Behaviour and Pattern for 50K, 100K and 200K input boundaries.
    - `token_count` events are per **API call** (tokens, cache, thinking, per-call `rate_limits`).
    - `item_completed` (`AgentMessage`) carries `content_token_count` + `started_at_ms`/`completed_at_ms` → true streaming **`tok/s`** and **`Time / reply`** (never use turn wall time for streaming speed).
    - `task_complete` carries `time_to_first_token_ms` and `duration_ms` at **turn/task level** (~8× sparser than calls!). Match a timed message to its following token count in the same turn and first-word latency to the initial request. Because turns are sparse, `Behaviour` matches calls (`≥3`) and messages (`≥2`) on 12 bands (`4 input sizes × 3 IST bands`) and falls back turn TTFT to the 3 IST traffic bands when 12-band turn weight `< 4`—and `Time / reply` (`AgentMessage.gen_ms`) must stay distinct from `Time / task` (`task_complete.wall_ms`).

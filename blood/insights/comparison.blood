@@ -149,22 +149,28 @@ fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [Cod
     stats
 }
 
+// Floor once at whole tasks, using unrounded single-variant spend.
+fn weekly_task_capacity(m: ModelStat) -> u64 {
+    if m.unpriced > 0 || m.task_cost_micro == 0 { return 0 }
+    (m.cap_wk_x10000 * 100 * m.tasks) / m.task_cost_micro
+}
+
 // Weekly limit only; uses each model's own measured weekly cap (from
 // plan_breakdown.csv) so boosts and traps are reflected honestly without
 // hardcoding multipliers. Requires >=2x weekly headroom plus >=4 signals.
 fn weekly_fit(m: ModelStat, demand: u64) -> str {
     let budget = m.cap_wk_x10000
     if m.calls < 50 || m.tasks < 10 || m.unpriced > 0 || budget == 0 || m.cap_samples < 2
-        || m.mean_cost_task_x10000 == 0 || demand == 0
+        || m.task_cost_micro == 0 || demand == 0
         || m.ttft_p50_ms == 0 || m.tok_per_sec_x10 == 0 || m.task_dur_p50_ms == 0 { return "Est." }
-    let weekly_fit_tasks = budget / m.mean_cost_task_x10000
+    let weekly_fit_tasks = weekly_task_capacity(m)
     if weekly_fit_tasks < demand * 2 { return "✕ NO" }
     let score: u64 = 0
     if m.cache_hit_x10 >= 900 { score = score + 1 }
     if m.fresh_in <= 50000 * m.calls && m.fresh_in + m.cache_read <= 200000 * m.calls { score = score + 1 }
-    let cost_call = rounded_mean(m.cost_x10000, m.calls)
-    let calls_per_task_x10 = rounded_mean(m.single_task_calls * 10, m.tasks)
-    if cost_call * demand * calls_per_task_x10 * 2 <= budget * 10 { score = score + 1 }
+    // Project twice the task demand without rounding either average first.
+    let projected_micro = mul_div_u64(m.cost_micro, m.single_task_calls * demand * 2, m.calls * m.tasks)
+    if projected_micro <= budget * 100 { score = score + 1 }
     // Deep >=5x headroom offsets high reasoning share; tighter models need <=55% thinking.
     if weekly_fit_tasks >= demand * 5 || m.thinking_share_x10 <= 550 { score = score + 1 }
     // Codex-calibrated streaming responsiveness (typical Codex models run 40-55 tok/s).
@@ -219,15 +225,22 @@ test "weekly fit uses each model's own measured weekly cap" {
     let m = ModelStat {
         facts: empty_facts(), base_model: "m", name: "m · high",
         calls: 60, single_task_calls: 60, tasks: 15, fresh_in: 1000000, cache_read: 9000000,
-        out: 100000, thinking: 40000, cost_x10000: 300000, unpriced: 0,
+        out: 100000, thinking: 40000, cost_micro: 30000000, unpriced: 0,
         cache_hit_x10: 950, thinking_share_x10: 400,
-        mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000,
+        task_cost_micro: 1800000, mean_cost_task_x10000: 1200, task_dur_p50_ms: 20000,
         cost_per_1m_x10000: 3000, ttft_p50_ms: 1200, tok_per_sec_x10: 650,
         tools_per_task_x10: 20,
         cap_5h_x10000: 180000, cap_wk_x10000: 1200000, cap_samples: 3,
     }
     assert weekly_fit(m, 400) == "✓ YES"
     assert weekly_fit(m, 501) == "✕ NO"
+    let cheap = m.clone()
+    cheap.cap_wk_x10000 = 190000
+    cheap.task_cost_micro = 507750
+    cheap.mean_cost_task_x10000 = 339
+    assert weekly_task_capacity(cheap) == 561
+    cheap.unpriced = 1
+    assert weekly_task_capacity(cheap) == 0
     let sparse = m.clone()
     sparse.cap_samples = 1
     assert weekly_fit(sparse, 400) == "Est."

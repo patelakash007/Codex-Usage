@@ -126,32 +126,36 @@ fn build_model_caps(brows: [PlanBreakdownRow], calls: [CodexCallSample]) -> Map<
 // (x10000) for a set of calls inside [start_sec, end_sec), or all calls when both are 0.
 fn weighted_quota_usage(calls: [CodexCallSample], start_sec: u64, end_sec: u64, model_caps: Map<str, ModelCap>, fallback_cap_x10000: u64, use_5h: bool) -> (u64, u64) {
     let by_model = Map.new<str, u64>()
+    let active = false
     let total_micro: u64 = 0
     let i: u64 = 0
     while i < calls.len() {
         let c = calls[i]
         let ok = if start_sec == 0 && end_sec == 0 { true }
             else { c.ts_sec >= start_sec && c.ts_sec < end_sec }
+        if ok { active = true }
         if ok && c.known_price && c.cost_micro > 0 {
             total_micro = total_micro + c.cost_micro
             by_model.insert(c.model.clone(), (by_model.lookup(c.model) ?? 0) + c.cost_micro)
         }
         i = i + 1
     }
-    if total_micro == 0 { return (0, fallback_cap_x10000) }
-    // quota_x1000 = 100,000 means 100.0% of the real model-weighted quota.
-    let quota_x1000: u64 = 0
+    if !active { return (0, fallback_cap_x10000) }
+    if total_micro == 0 { return (0, 0) }
+    // Accumulate fractions at x1e8 before rounding to tenths of a percent.
+    let quota_x1e8: u64 = 0
     for m in by_model.keys_view() {
         let spend_micro = by_model.lookup(m) ?? 0
         let mc = model_caps.lookup(m) ?? ModelCap { cap_5h_x10000: 0, cap_wk_x10000: 0, samples: 0 }
         let mcap = if use_5h { mc.cap_5h_x10000 } else { mc.cap_wk_x10000 }
         // A pool median is only a reference for an idle window.
         if mcap == 0 { return (0, 0) }
-        quota_x1000 = quota_x1000 + mul_div_u64(spend_micro, 1000, mcap)
+        if by_model.len() == 1 { return (mul_div_u64(spend_micro, 10, mcap), mcap) }
+        quota_x1e8 = quota_x1e8 + mul_div_u64(spend_micro, 1000000, mcap)
     }
-    let pct_x10 = (quota_x1000 + 50) / 100
-    let eff_cap = if quota_x1000 > 0 {
-        mul_div_u64(total_micro, 1000, quota_x1000)
+    let pct_x10 = rounded_mean(quota_x1e8, 100000)
+    let eff_cap = if quota_x1e8 > 0 {
+        mul_div_u64(total_micro, 1000000, quota_x1e8)
     } else { 0 }
     (pct_x10, eff_cap)
 }
@@ -224,6 +228,17 @@ test "capacity uses medians of compatible weekly caps and measures per-model cap
     let (pct, eff) = weighted_quota_usage(calls.view_of(), 0, 0, mc, 1100000, false)
     assert pct == 500
     assert eff == 940000
+    let tiny = calls.clone()
+    tiny[0].cost_micro = 500
+    let (small_pct, small_cap) = weighted_quota_usage(tiny.view_of(), t0, t0 + 1, mc, 0, false)
+    assert small_pct == 0 && small_cap == 1100000
+    tiny[0].known_price = false
+    let (_, unknown) = weighted_quota_usage(tiny.view_of(), t0, t0 + 1, mc, 1100000, false)
+    assert unknown == 0
+    tiny[0].cost_micro = 0
+    let mixed = slice_calls(tiny.view_of(), "All", "", "", 1)
+    assert mixed.total_tokens == 2100 && mixed.priced.tokens == 1050
+    assert token_allowance(300000, mixed.priced) == 10500
     assert a.cap_5h_x10000 == 0 && a.samples == 1
     let (_, missing) = weighted_quota_usage(calls.view_of(), 0, 0, mc, 180000, true)
     assert missing == 0
