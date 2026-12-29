@@ -1,12 +1,11 @@
 # Codex · Live account check
 
-- Updated 2026-12-30 01:59:32 local · CLI 0.180.0 · 29 saved quota readings
-- 5,839 AI calls · 613.6M tokens · 96.8% input reused
-- API value $182.77 · priced only · 7 calls without a saved price
+- Updated 2026-12-30 02:24:38 local · CLI 0.180.0 · 30 saved quota readings
+- 5,935 AI calls · 630.1M tokens · 96.9% input reused
+- API value $192.28 · priced only · 7 calls without a saved price
 - Plan plus
-- What changed: 7-day API value $66.62 -> $63.55 (-$3.07)
-- Cap reference (median): $17.26/5h · $110/week
+- What changed: 7-day API value $66.62 -> $73.06 (+$6.43)
+- Pool reference (median): $17.32/5h · $110/week
+- Cache vs lifetime avg: today 98.6%, +1.7 pts · $2.22 less than 96.9% avg
 
-## Usage by period
-
-Native Blood usage summary. [Dashboard](../index.html) · [Guide](../README.md)
+[Dashboard](../index.html) · [Guide](../README.md)
