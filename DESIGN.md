@@ -8,16 +8,16 @@ Read this alongside `AGENTS.md` before designing, editing, or rebuilding the `Co
 
 ## 1. Visual Philosophy & Purpose
 
-- **Feel:** Clear, concise, clean, cool fonts, minimal-looking yet **colourful, joyful, and enjoyable** on mobile (`360px`–`390px`), in both **Light and Dark mode**, with **crisp inline SVGs** and **smooth CSS animations**.
+- **Feel:** Clear, concise, clean, cool fonts, minimal-looking yet **colourful, joyful, and enjoyable** on mobile (`360px`–`390px`), in both **Light and Dark mode**, with **crisp inline SVGs**, **smooth CSS animations**, and a distinct Codex **teal/emerald** palette.
 - **The 4-Way Story:** Summarize what **I**, **My Plan / API Value**, **Codex CLI**, and **OpenAI** each do and give — at a glance, not as a spreadsheet. *(Keep all private payment/billing details strictly off public output per `AGENTS.md`.)*
 - **Building Blocks:** Built mainly from **pills, cards, SVGs, pie/ring charts, graphs, visual bars/gauges, big numbers, and symbols** (`↑ ↓ → ⚡ ✓ ✕ ~`).
   - Use **cards** for grouped topics.
   - Use **two-number comparison pills** (`Prior → Now`) for shifts and deltas.
-  - Use **SVGs / charts / heatmaps / waves** for distributions and trends.
+  - Use **SVGs / charts / heatmaps / bars** for distributions and trends.
 - **Hard Bans (Never Use):**
   - No `<table>` layouts
   - No sentences, paragraphs, or footnotes
-  - No raw data dumps (use `566.9M`, `1.22B`, `$164`, `96.7%` — never raw 10-digit integers or zero-noise diagnostics)
+  - No raw data dumps (use `613.6M`, `1.22B`, `$183`, `96.8%` — never raw 10-digit integers or zero-noise diagnostics)
   - No collapsibles (`<details>`, accordions, `+` drawers)
   - No long lists (keep cards tightly capped and skimmable)
   - No JavaScript (`<script>` is forbidden)
@@ -36,68 +36,80 @@ Never blur these windows together:
 |---|---|---|
 | **`All`** | Lifetime | All-time totals, shares, averages, patterns |
 | **`7d`** | Rolling 7 days | Current 7 days vs. Prior 7 days — **never** call this "weekly" |
-| **`Wk`** | Account weekly meter | Real Codex weekly quota reset cycle — the **real limit** |
+| **`Wk`** | Account weekly meter | Real Codex weekly quota cycle (supports shortened reset-credit windows via `plan_history.csv`) — the **real limit** |
 | **`5h`** | 5-hour quota window | Treated explicitly as a **speed breaker**, not the real limit |
 | **`Mo`** | Monthly | Month-to-date & monthly pace |
-| **`Est.`** | Estimated / low data | Short badge for low-sample models or derived token budgets (never long disclaimers) |
+| **`Est.`** | Estimated / low data | Short badge for low-sample models, unmeasured per-model caps (e.g., before `plan_breakdown.csv` catches up past its `data_as_of` delay), or derived token budgets |
 
-Additional precision rules:
-- Billions: 2 decimals (`1.22B`, `1.13B`) · Millions/Thousands: 1 decimal (`566.9M`, `48.4K`)
+Additional precision rules (implemented in `blood/core/format.blood`):
+- Billions: 2 decimals (`1.22B`, `1.13B`) · Millions/Thousands: 1 decimal (`613.6M`, `48.4K`)
 - Hours `≥ 24h`: days + hours (`4d 17h`) · Minutes `1–9m`: include seconds (`1m 52s`)
-- Money: non-zero `< $0.05` → 3 decimals (`$0.007`); `$0.05–$99.99` → 2 decimals (`$0.27`, `$13.58`); `≥ $100` → whole dollars (`$164`, `$446`)
+- Money: non-zero `< $0.05` → 3 decimals (`$0.007`); `$0.05–$99.99` → 2 decimals (`$0.27`, `$18.33`); `≥ $100` → whole dollars (`$109`, `$183`)
 - Speeds `≥ 100 tok/s` and deltas `≥ 100%` → whole numbers (`235 tok/s`, `+174%`)
 - Counts `≥ 10,000` → compact (`13.3K`, `16.2K`)
-- Model variants always include reasoning effort (e.g., `gpt-6-luna (xhigh)`), never bare base names
+- Model variants always include reasoning effort (`gpt-6.3-astra (high)`, `gpt-6-luna (xhigh)`, `gpt-6.2-sol (default)`), never bare base names
 - Use **`Memory cleanups`** consistently (never `Compactions`)
 
 ---
 
-## 3. Minimum 5-Tab Architecture
+## 3. Codex-Specific Data & Calculation Contract
 
-### Tab 1 — `Overview` (`All` · Lifetime)
-- Lifetime hero: **Total Tokens** (`566.9M` → `1.xxB` once in billions), API value, tasks, calls, and plan summary.
-- **Token shares** (pie/ring chart + pills): Cache hit share, Fresh input share, Output share, Thinking share (+ visible vs thinking reply split).
-- **Cache hit rate**: Lifetime average vs Today (`+pts` & dollar delta vs lifetime average).
-- **Top 3 model share** (visual chart/bars/bubbles across model + effort variants).
-- Compact 4-way summary strip (`Me · Plan · CLI · OpenAI`).
-
-### Tab 2 — `Usage` (`Wk · 5h · Mo` · Meter-Based)
-- **Weekly meter (`Wk` — Real Limit):** Visual utilization meter against measured API-equivalent weekly cap, elapsed cycle time (`4d 17h`), comparison vs prior cycle at the same mark, and completed cycle history (using `plan_history.csv` + `history.csv`).
-- **5-hour meter (`5h` — Speed Breaker):** Compact burst utilization vs 5h cap, typical burst, peak burst.
-- **Monthly (`Mo`):** Month-to-date utilization and pace vs monthly API-equivalent cap.
-- **Total Tokens You Get (`Est.`) vs Used Overall:** Visual comparison of estimated total token allowance (from measured API cap ÷ real blended cost/1M) vs tokens actually used across `All`, `Mo`, `Wk`, and `5h`.
-- **Cap Watch:** Historical limit-change check (`Earlier` vs `Latest`), limit hits, reset credits.
-
-### Tab 3 — `Behaviour` (`Prior 7d` vs `Current 7d` · Gut-Feeling Tester)
-- **Peak vs Off-Peak IST guard:** Clearly separates `Off-Peak (04–09 IST)`, `US Peak (18–04 IST)`, and `India Day (09–18 IST)` latency & speed so time-of-day load is never mistaken for a model change.
-- **Per-model shift cards (`Prior 7d → Now 7d`):** Two-number comparison pills with directional symbols for every active `model + reasoning effort` variant:
-  - Speed (`tok/s`), Latency (first word / TTFT, same-size adjusted), Thinking tokens, Output length, Cost & Cost/task, Using more/fewer tokens (prompt/workload), Time/call & Time/task, and Cache hit rate.
-  - Badge: `✓ STEADY`, `⚡ SHIFT`, or `~ Est.` when comparable samples are small.
-
-### Tab 4 — `Pattern` (`All` · 100% Lifetime Workload & Insights)
-- **Workload direction (`↑ Growing` / `↓ Lighter`):** Using more or less, tokens used, daily avg, rolling `7d` (`Prior → Now`), monthly, tasks/day, and multi-week arc.
-- **Activity visuals:** 14-day pulse bars, 28-day heatmap, 24-hour rhythm wave/clock (`Night %`), Weekday vs Weekend pill.
-- **Workload DNA:** Prompt size mix, reasoning effort mix, and cache-after-break decay curve (`<1m`, `1–5m`, `5–30m`, `30m+`, variant switch).
-- **Hidden patterns & reliability:** Streaks, sessions, tool success rate, peak day, top task, memory cleanups, anomalies.
-
-### Tab 5 — `Model` (`A · B · C` Comparison + Practically Unlimited)
-- **3 Selector Boxes (`A`, `B`, `C`) at the top:**
-  - Default on load to the **Top 3 most-used `model + reasoning effort`** variants.
-  - Tap any box to pick *any* model + *any* reasoning effort to compare side-by-side (zero JS, zero collapsible).
-- **Practically Unlimited Verdict (Hidden Under-the-Hood Logic · Weekly Limit Only):**
-  - Evaluated **strictly against the weekly limit (`Wk`)** — `5h` is a speed breaker, not the real limit.
-  - Under the hood, judges lifetime averages across weekly task fit, cache hit rate, context/fresh input efficiency, cost/task, cost/call, thinking share, and responsiveness.
-  - On screen, shows only a clean verdict pill (**`✓ YES`**, **`✕ NO`**, or **`Est.`**) + estimated weekly tasks (`tasks/wk`) — never exposing messy rule formulas.
-- **Visual 3-Way Comparison Cards Below (`A` vs `B` vs `C` bars & pills):**
-  - **Cost & Cap:** Cost per task, cost per call, cost/1M, and each model's **measured weekly cap (`Wk cap · measured`)** from `plan_breakdown.csv` (so boosts and quota traps surface live without hardcoding multipliers).
-  - **Output & Thinking:** Output per task/call & thinking tokens used / %.
-  - **Cache & TTL:** Cache hit rate, whether cache is **improving or dropping (`↑`/`↓`)**, and observed **Cache TTL** window (`Est.` when sparse).
-  - **Speed & Latency:** Generation speed (`tok/s`), first-word wait, time per task.
-  - **Tool Use:** Top tools used by each model and whether tool usage **increased or decreased (`↑`/`↓`)** (`Est.` when sparse).
+Because OpenAI Codex differs from Antigravity, the UI must honor these exact mechanics:
+- **Per-model caps, boosts & traps stay live (never hardcoded):** `gpt-6.3-astra` (~3× boost), `Sol` / `5.6-luna`, `6-luna`, and trap models (`gpt-6.1-terra`, `gpt-6.2-astra`) all have different real API-dollar caps inside the same `codex` meter. Every cap is measured live from `plan_breakdown.csv` (`[start_utc, min(end_utc, as_of_utc)]`, filtering out `>15%` off-device surface windows).
+- **Reporting lag handled gracefully:** Because `plan_breakdown.csv` lags by several hours (`data_as_of` UTC midnight), any newly used model with no breakdown yet shows `—` / `Est.` instead of inheriting another model's boosted cap.
+- **Model-weighted `Usage`:** Weekly limit, 5h speed breaker, Month to date, Token budget, and Closed cycles weight each model's local spend against its own measured cap so mixed-model weeks match OpenAI's real meter.
+- **Distinct reply vs. task timing:** `Time / reply` uses `AgentMessage` streaming duration, while `Time / task` uses `task_complete` full turn duration.
 
 ---
 
-## 4. User's Original Description
+## 4. Minimum 5-Tab Architecture
+
+### Tab 1 — `Overview` (`All` · Lifetime)
+- Lifetime hero: **Total Tokens** (`613.6M` → `1.xxB` once in billions), API value, tasks, and calls.
+- **Token shares** (donut / ring + pills): Cached, Fresh input, Visible, Thinking (+ visible vs. thinking reply bar).
+- **Top 3 model share** (horizontal bars across `model (effort)` variants by calls).
+- **Cache hit rate**: Lifetime average vs. Today (`+pts` & dollar delta vs. lifetime average — shown when today has activity).
+- Compact 4-way summary strip (`Me · Plan · Codex CLI · OpenAI` + 7d share bar).
+
+### Tab 2 — `Usage` (`Wk · 5h · Mo` · Model-Weighted)
+- **Weekly limit (`Wk` — Real Limit):** Visual utilization meter against the current cycle's **model-weighted cap**, elapsed cycle time (`12h in`), and comparison vs. the real prior closed cycle at the same mark.
+- **Speed breaker (`5h`):** Compact burst utilization against the 5h model-weighted cap, plus Typical and Peak last-5h pills.
+- **Month to date (`Mo`):** Utilization and monthly pace against the model-weighted monthly cap.
+- **Token budget (`Used / Est.`):** Visual comparison of estimated total token allowance vs. tokens actually used across `All`, `Mo`, `Wk`, and `5h`.
+- **Closed cycles (`Wk · vs cap`):** Real non-overlapping closed cycles from `plan_history.csv` (`start_utc..end_utc`, respecting shortened reset-credit windows) with model-weighted `%`.
+- **Cap watch (`Wk · 5h`):** Historical limit-change check (`Earlier 5 → Latest 5`), weekly limit hits, reset credits, refills (`Est.`), and cap checks.
+
+### Tab 3 — `Behaviour` (`Prior 7d` vs. `Now 7d` · Gut-Feeling Tester)
+- **Per-model shift cards (`Prior 7d → Now 7d`):** Native variant selector + two-number comparison pills with directional symbols for every active `model (effort)` variant:
+  - Speed (`tok/s`, matched on 12 bands), First word (TTFT, matched on 12 bands or 3 IST bands when turns are sparse), Thinking (matched on 12 bands), Output / call, Input / call, Cache hit, **`Time / reply`** (`AgentMessage`), **`Time / task`** (`task_complete`), API value, and Cost / task.
+  - Badge: `✓ STEADY`, `⚡ SHIFT`, `Mix shift`, or `Est.` when matched coverage is limited.
+- **Traffic bands (`All · IST`):** Clearly separates `US peak (18–04)`, `India day (09–18)`, and `Off-peak (04–09)` first-word latency and streaming speed.
+
+### Tab 4 — `Pattern` (`All` · 100% Lifetime Workload & Insights)
+- **Workload direction (`↑ Growing` / `↓ Lighter`):** 14-day pulse bars (`Prior 7d` vs. `Now 7d`), daily means (tokens, tasks, calls), rolling 7d tasks & tokens/task, and Prior Mo vs. Mo to date.
+- **Activity visuals:** 28-day token heatmap, overnight-safe active streak & best streak, and 7d-block multi-week arc.
+- **Daily rhythm:** 24-hour 12-bucket rhythm bars (`Night %`, `20–04 IST`) and Weekday vs. Weekend average pills.
+- **Work mix:** 4-bucket input size mix (`<50K`, `50–100K`, `100–200K`, `200K+`) and 5-level Codex reasoning-effort mix (`Low`, `Med`, `High`, `XHigh`, `Max`).
+- **Cache after breaks:** Decay bars across `<1m`, `1–5m`, `5–30m`, `30m+`, and variant `Switch`.
+- **Reliability:** Call/task/tool success rates, sessions, typical session duration, peak day, top task, `Memory cleanups`, and `Spike days` (`> p90 && ≥ 2× median`).
+
+### Tab 5 — `Model` (`A · B · C` Comparison + Practically Unlimited)
+- **3 Selector Boxes (`A`, `B`, `C`) at the top:**
+  - Default on load to the **Top 3 most-used `model (effort)`** variants.
+  - Tap any box to pick *any* model + *any* reasoning effort to compare side-by-side (zero JS, zero collapsible).
+- **Practically Unlimited Verdict (Hidden Under-the-Hood Logic · Per-Model Weekly Limit Only):**
+  - Evaluated **strictly against each model's own measured weekly cap (`Wk`)** from `plan_breakdown.csv` — never assuming Astra's 3× boost for other models (`5h` is a speed breaker, not the real limit).
+  - Under the hood, checks ≥2× lifetime weekly task fit plus Codex-calibrated cache, context, cost/call, thinking/headroom, streaming speed/TTFT, and turn duration.
+  - On screen, shows only a clean verdict pill (**`✓ YES`**, **`✕ NO`**, or **`Est.`**) + estimated weekly tasks (`tasks / Wk`) — never exposing messy rule formulas.
+- **Visual 3-Way Comparison Cards Below (`A` vs. `B` vs. `C` bars & pills):**
+  - **API value:** Cost / task, Cost / call, Cost / 1M tokens, and **`Wk cap · measured`** (exposing boosts and traps side-by-side live).
+  - **Response:** Streaming speed (`tok/s`), First word, Time / task.
+  - **Output:** Output / call, Output / task, Thinking tokens, Thinking share.
+  - **Cache & tools:** Hit rate (`↑`/`↓`), observed Cache TTL (`Est.`), Tools / task (`↑`/`↓`), and Top tools.
+
+---
+
+## 5. User's Original Description
 
 > Dashboard should be clear, concise, clean, well designed, cool fonts, minimal looking, colourful, joyful, enjoyable.
 >
