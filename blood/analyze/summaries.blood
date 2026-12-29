@@ -131,50 +131,15 @@ fn check_fields(s: UsageSummary, local_5h: UsageSummary, meter: Meter, stamp: st
 }
 
 fn summarize_history_rows(rows: Vec<HistoryRow>) -> HistorySummary {
-    let days = std.Set.new<u64>()
-    let tok_vals = std.Vec.new<u64>()
-    let usd_vals = std.Vec.new<u64>()
-    let tok_max: u64 = 0
-    let usd_max: u64 = 0
-    let latest_calls: u64 = 0
-    let latest_life_tokens: u64 = 0
-    let latest_life_usd: u64 = 0
-    let latest_5h_tokens: u64 = 0
-    let latest_5h_usd: u64 = 0
-    let i: u64 = 0
-    while i < rows.len() {
-        let r = rows[i]
-        days.insert(day_key_str(r.timestamp_local))
-        if r.has_local_5h_tokens {
-            tok_vals.push(r.local_5h_tokens)
-            if r.local_5h_tokens > tok_max { tok_max = r.local_5h_tokens }
-            latest_5h_tokens = r.local_5h_tokens
+    let costs = Vec.new<u64>()
+    let peak: u64 = 0
+    for r in rows {
+        if r.has_local_5h_cost && r.quality != "partial" {
+            costs.push(r.local_5h_cost_x10000)
+            if r.local_5h_cost_x10000 > peak { peak = r.local_5h_cost_x10000 }
         }
-        if r.has_local_5h_cost {
-            usd_vals.push(r.local_5h_cost_x10000)
-            if r.local_5h_cost_x10000 > usd_max { usd_max = r.local_5h_cost_x10000 }
-            latest_5h_usd = r.local_5h_cost_x10000
-        }
-        latest_calls = r.lifetime_calls
-        latest_life_tokens = r.lifetime_total_tokens
-        latest_life_usd = r.lifetime_api_usd_x10000
-        i = i + 1
     }
-    HistorySummary {
-        rows: rows.len(),
-        days: days.len(),
-        tok_max: tok_max,
-        tok_p50: median_u64(tok_vals),
-        tok_p95: percentile_u64(tok_vals, 95),
-        latest_calls: latest_calls,
-        latest_life_tokens: latest_life_tokens,
-        latest_life_usd_x10000: latest_life_usd,
-        latest_5h_tokens: latest_5h_tokens,
-        latest_5h_usd_x10000: latest_5h_usd,
-        usd_5h_p50_x10000: median_u64(usd_vals),
-        usd_5h_p95_x10000: percentile_u64(usd_vals, 95),
-        usd_5h_peak_x10000: usd_max,
-    }
+    HistorySummary { usd_5h_p50_x10000: median_u64(costs), usd_5h_peak_x10000: peak }
 }
 
 fn saved_window_from_row(r: HistoryRow, short: bool) -> Option<Window> {
@@ -194,6 +159,7 @@ fn history_meter(rows: [HistoryRow]) -> Meter {
         meter.short = saved_window_from_row(row, true)
         meter.week = saved_window_from_row(row, false)
         if meter.short.is_some() || meter.week.is_some() {
+            if row.has_reset_credits { meter.reset_credits = .Some(row.reset_credits) }
             meter.plan = clean_label(row.plan, "unknown")
             let measured = if row.measured != "" { row.measured } else { row.timestamp_local }
             meter.measured = clean_label(measured, "")
@@ -238,7 +204,7 @@ test "saved history stats and meter windows parse exact percentages" {
         HistoryRow { timestamp_local: "2026-12-27 10:00:00", cli_version: "1", scope: "a", rate_id: "r", live: true, measured: "m", quality: "complete", plan: "plus", short_used_x10000: 0, short_reset: 0, short_min: 0, week_used_x10000: 820000, week_reset: 1798381433, week_min: 10080, has_reset_credits: true, reset_credits: 2, lifetime_fresh_in: 1, lifetime_cache_read: 2, lifetime_out: 3, lifetime_thinking: 1, lifetime_visible: 2, lifetime_total_tokens: 100, lifetime_api_usd_x10000: 15000, lifetime_uncached_usd_x10000: 20000, lifetime_calls: 10, lifetime_unpriced: 0, local_5h_calls: 1, has_local_5h_tokens: true, local_5h_tokens: 100, has_local_5h_cost: true, local_5h_cost_x10000: 2500 },
     ]
     let hs = summarize_history_rows(rows.clone())
-    assert hs.rows == 1 && hs.latest_calls == 10 && hs.latest_5h_tokens == 100
+    assert rows.len() == 1 && rows[0].lifetime_calls == 10 && rows[0].local_5h_tokens == 100
     assert hs.usd_5h_p50_x10000 == 2500 && hs.usd_5h_peak_x10000 == 2500
     let meter = history_meter(rows)
     assert meter.plan == "plus"

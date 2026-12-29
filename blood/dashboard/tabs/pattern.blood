@@ -66,9 +66,9 @@ fn pattern(ins: CodexInsightsBundle) -> str {
     html.push(card(Card { title: "Daily rhythm", icon: "time", badge: "All · calls" }, clock))
 
     let sizes = [ins.prompt_under_50k, ins.prompt_50k_100k, ins.prompt_100k_200k, ins.prompt_over_200k]
-    let effort = [s.effort_low_x10, s.effort_medium_x10, s.effort_high_x10, s.effort_xhigh_x10, s.effort_max_x10]
+    let effort = [s.effort_low_x10, s.effort_medium_x10, s.effort_high_x10, s.effort_xhigh_x10, s.effort_max_x10, s.effort_default_x10]
     let labels = ["&lt;50K", "50–100K", "100–200K", "200K+"]
-    let names = ["Low", "Med", "High", "XHigh", "Max"]
+    let names = ["Low", "Med", "High", "XHigh", "Max", "Default"]
     let dna = "<h3>Input size</h3><div class='four space center'>"
     i = 0
     while i < 4 {
@@ -76,13 +76,14 @@ fn pattern(ins: CodexInsightsBundle) -> str {
         dna.push("<div><small>${labels[i]}</small><div><b>${fmt_pct_x10(pct)}</b></div>${track(pct, "violet")}</div>")
         i = i + 1
     }
-    dna.push("</div><div class='sep'></div><h3>Reasoning effort</h3><div class='five space center'>")
+    dna.push("</div><div class='sep'></div><h3>Reasoning effort</h3><div class='three space center'>")
     i = 0
-    while i < 5 {
+    while i < 6 {
         dna.push("<div><small>${names[i]}</small><div><b>${fmt_pct_x10(effort[i])}</b></div>${track(effort[i], "teal")}</div>")
         i = i + 1
     }
     dna.push("</div>")
+    if s.effort_other_x10 > 0 { dna.push(bar("Other", fmt_pct_x10(s.effort_other_x10), s.effort_other_x10, "teal")) }
     html.push(card(Card { title: "Work mix", icon: "pie", badge: "All · calls" }, dna))
 
     let gaps = ["&lt;1m", "1–5m", "5–30m", "30m+", "Switch"]

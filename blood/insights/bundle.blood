@@ -6,7 +6,7 @@ fn empty_codex_insights(cov_day: str, plan_name: str) -> CodexInsightsBundle {
     CodexInsightsBundle {
         discoveries: empty_discoveries(),
         has_scan: false,
-        scan_calls: 0,
+        scan_calls: 0, unpriced: 0, partial: false,
         coverage_day: cov_day.clone(),
         recent_7d: empty_period_slice("Last 7 days"),
         prior_7d: empty_period_slice("Prior 7 days"),
@@ -39,7 +39,7 @@ fn empty_codex_insights(cov_day: str, plan_name: str) -> CodexInsightsBundle {
         failed_calls: 0,
         total_tools: 0,
         total_tool_failures: 0,
-        cap: build_pool_capacity([], [], 0),
+        cap: build_pool_capacity([], []),
         anchor_weeks: [],
         hour_12_calls: Vec.filled<u64>(12, 0),
         night_share_pct: 0,
@@ -84,6 +84,7 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
     let live_5h_tokens: u64 = 0
     let live_5h_micro: u64 = 0
 
+    let unpriced: u64 = 0
     let p_u50: u64 = 0
     let p_50_100: u64 = 0
     let p_100_200: u64 = 0
@@ -95,6 +96,7 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
             live_5h_tokens = live_5h_tokens + c.total
             live_5h_micro = live_5h_micro + c.cost_micro
         }
+        if !c.known_price { unpriced = unpriced + 1 }
         let tot_in = c.fresh_in + c.cache_read
         if tot_in < 50000 { p_u50 = p_u50 + 1 }
         else if tot_in < 100000 { p_50_100 = p_50_100 + 1 }
@@ -147,8 +149,8 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
         vi = vi + 1
     }
 
-    let cap = build_pool_capacity(crows, hrows, recent_7d.cost_x10000)
-    let (live_5h_q_x10, live_5h_eff_cap) = weighted_quota_usage(calls, cut_5h, now_sec + 1, model_caps, cap.cap_5h_p50_x10000, true)
+    let cap = build_pool_capacity(crows, hrows)
+    let (_live_5h_q_x10, live_5h_eff_cap) = weighted_quota_usage(calls, cut_5h, now_sec + 1, model_caps, cap.cap_5h_p50_x10000, true)
     let (_life_q_x10, life_eff_wk_cap) = weighted_quota_usage(calls, 0, 0, model_caps, cap.cap_wk_p50_x10000, false)
     let mtd_start_sec = if (try std.time.parse_date(mtd_start)).ok() is .Some(md) {
         let d0 = std.time.days_from_civil(md)
@@ -158,14 +160,12 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
 
     cap.live_5h_x10000 = live_5h_x
     cap.live_5h_cap_x10000 = live_5h_eff_cap
-    cap.live_5h_pct = (live_5h_q_x10 + 5) / 10
     cap.anchored = anchor_5h
     cap.life_eff_wk_cap_x10000 = life_eff_wk_cap
     let month_x = month_mtd.cost_x10000
     let month_cap = (mtd_eff_wk_cap * days_in_month(cov_day) + 3) / 7
     cap.month_mtd_x10000 = month_x
     cap.month_cap_x10000 = month_cap
-    cap.month_pct = if month_cap > 0 { (month_x * 100 + month_cap / 2) / month_cap } else { 0 }
 
     let meter_weeks = build_meter_weeks(hrows, plan_rows, calls, now_sec, model_caps, cap.cap_wk_p50_x10000)
     let behavior_rows = build_behavior_changes(calls, messages, turns, p7_start, r7_start, cov_day)
@@ -220,7 +220,7 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
     CodexInsightsBundle {
         discoveries: build_discoveries(calls, drows, hrows, crows, now_sec),
         has_scan: calls.len() > 0,
-        scan_calls: calls.len(),
+        scan_calls: calls.len(), unpriced, partial: !scan.ok,
         coverage_day: cov_day,
         recent_7d: recent_7d,
         prior_7d: prior_7d,

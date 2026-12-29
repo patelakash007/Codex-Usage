@@ -41,18 +41,8 @@ pub struct PeriodBridge {
     pub delta_cost_abs_x10000: u64
 }
 
+@derive(Copy)
 pub struct HistorySummary {
-    pub rows: u64
-    pub days: u64
-    pub tok_max: u64
-    pub tok_p50: u64
-    pub tok_p95: u64
-    pub latest_calls: u64
-    pub latest_life_tokens: u64
-    pub latest_life_usd_x10000: u64
-    pub latest_5h_tokens: u64
-    pub latest_5h_usd_x10000: u64
     pub usd_5h_p50_x10000: u64
-    pub usd_5h_p95_x10000: u64
     pub usd_5h_peak_x10000: u64
 }

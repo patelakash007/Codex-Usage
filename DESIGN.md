@@ -57,7 +57,7 @@ Additional precision rules (implemented in `blood/core/format.blood`):
 Because OpenAI Codex differs from Antigravity, the UI must honor these exact mechanics:
 - **Per-model caps, boosts & traps stay live (never hardcoded):** `gpt-6.3-astra` (~3× boost), `Sol` / `5.6-luna`, `6-luna`, and trap models (`gpt-6.1-terra`, `gpt-6.2-astra`) all have different real API-dollar caps inside the same `codex` meter. Every cap is measured live from `plan_breakdown.csv` (`[start_utc, min(end_utc, as_of_utc)]`, filtering out `>15%` off-device surface windows).
 - **Reporting lag handled gracefully:** Because `plan_breakdown.csv` lags by several hours (`data_as_of` UTC midnight), any newly used model with no breakdown yet shows `—` / `Est.` instead of inheriting another model's boosted cap.
-- **Model-weighted `Usage`:** Weekly limit, 5h speed breaker, Month to date, Token budget, and Closed cycles weight each model's local spend against its own measured cap so mixed-model weeks match OpenAI's real meter.
+- **Model-weighted `Usage`:** Weekly limit, 5h speed breaker, Month to date, Token budget, and Closed cycles weight each model's local spend against its own measured cap to estimate local use. The phone estimate can differ from account use. Show a dash for missing caps on priced spend.
 - **Distinct reply vs. task timing:** `Time / reply` uses `AgentMessage` streaming duration, while `Time / task` uses `task_complete` full turn duration.
 
 ---
@@ -65,7 +65,7 @@ Because OpenAI Codex differs from Antigravity, the UI must honor these exact mec
 ## 4. Minimum 5-Tab Architecture
 
 ### Tab 1 — `Overview` (`All` · Lifetime)
-- Lifetime hero: **Total Tokens** (`613.6M` → `1.xxB` once in billions), API value, tasks, and calls.
+- Lifetime hero: **Total Tokens** (`613.6M` → `1.xxB` once in billions), API value, tasks, and calls. Mark API value `priced only` when prices are missing.
 - **Token shares** (donut / ring + pills): Cached, Fresh input, Visible, Thinking (+ visible vs. thinking reply bar).
 - **Top 3 model share** (horizontal bars across `model (effort)` variants by calls).
 - **Cache hit rate**: Lifetime average vs. Today (`+pts` & dollar delta vs. lifetime average — shown when today has activity).
@@ -75,13 +75,13 @@ Because OpenAI Codex differs from Antigravity, the UI must honor these exact mec
 - **Weekly limit (`Wk` — Real Limit):** Visual utilization meter against the current cycle's **model-weighted cap**, elapsed cycle time (`12h in`), and comparison vs. the real prior closed cycle at the same mark.
 - **Speed breaker (`5h`):** Compact burst utilization against the 5h model-weighted cap, plus Typical and Peak last-5h pills.
 - **Month to date (`Mo`):** Utilization and monthly pace against the model-weighted monthly cap.
-- **Token budget (`Used / Est.`):** Visual comparison of estimated total token allowance vs. tokens actually used across `All`, `Mo`, `Wk`, and `5h`.
-- **Closed cycles (`Wk · vs cap`):** Real non-overlapping closed cycles from `plan_history.csv` (`start_utc..end_utc`, respecting shortened reset-credit windows) with model-weighted `%`.
+- **Token budget (`Used / Est.`):** Visual comparison of estimated total token allowance vs. tokens actually used across `All`, `Mo`, `Wk`, and `5h`. Use each period’s observed tokens per dollar and the lifetime blend for idle periods.
+- **Closed cycles (`Wk · vs cap`):** Real non-overlapping closed cycles from `plan_history.csv` (`start_utc..end_utc`, respecting shortened reset-credit windows) with model-weighted phone estimates. A separate account bar appears only when accounting covers the full closed cycle.
 - **Cap watch (`Wk · 5h`):** Historical limit-change check (`Earlier 5 → Latest 5`), weekly limit hits, reset credits, refills (`Est.`), and cap checks.
 
 ### Tab 3 — `Behaviour` (`Prior 7d` vs. `Now 7d` · Gut-Feeling Tester)
 - **Per-model shift cards (`Prior 7d → Now 7d`):** Native variant selector + two-number comparison pills with directional symbols for every active `model (effort)` variant:
-  - Speed (`tok/s`, matched on 12 bands), First word (TTFT, matched on 12 bands or 3 IST bands when turns are sparse), Thinking (matched on 12 bands), Output / call, Input / call, Cache hit, **`Time / reply`** (`AgentMessage`), **`Time / task`** (`task_complete`), API value, and Cost / task.
+  - Speed (`tok/s`, matched on 12 bands), First word (TTFT on the first request, labeled `IST` when matched only by traffic band), Thinking (matched on 12 bands), Output / call, Input / call, Cache hit, **`Time / reply`** (`AgentMessage`), **`Time / task`** (`task_complete`), API value, and Cost / task.
   - Badge: `✓ STEADY`, `⚡ SHIFT`, `Mix shift`, or `Est.` when matched coverage is limited.
 - **Traffic bands (`All · IST`):** Clearly separates `US peak (18–04)`, `India day (09–18)`, and `Off-peak (04–09)` first-word latency and streaming speed.
 
@@ -89,7 +89,7 @@ Because OpenAI Codex differs from Antigravity, the UI must honor these exact mec
 - **Workload direction (`↑ Growing` / `↓ Lighter`):** 14-day pulse bars (`Prior 7d` vs. `Now 7d`), daily means (tokens, tasks, calls), rolling 7d tasks & tokens/task, and Prior Mo vs. Mo to date.
 - **Activity visuals:** 28-day token heatmap, overnight-safe active streak & best streak, and 7d-block multi-week arc.
 - **Daily rhythm:** 24-hour 12-bucket rhythm bars (`Night %`, `20–04 IST`) and Weekday vs. Weekend average pills.
-- **Work mix:** 4-bucket input size mix (`<50K`, `50–100K`, `100–200K`, `200K+`) and 5-level Codex reasoning-effort mix (`Low`, `Med`, `High`, `XHigh`, `Max`).
+- **Work mix:** 4-bucket input size mix (`<50K`, `50–100K`, `100–200K`, `200K+`) and 5-level Codex reasoning-effort mix (`Low`, `Med`, `High`, `XHigh`, `Max`) plus a separate `Default` cell.
 - **Cache after breaks:** Decay bars across `<1m`, `1–5m`, `5–30m`, `30m+`, and variant `Switch`.
 - **Reliability:** Call/task/tool success rates, sessions, typical session duration, peak day, top task, `Memory cleanups`, and `Spike days` (`> p90 && ≥ 2× median`).
 
@@ -99,10 +99,10 @@ Because OpenAI Codex differs from Antigravity, the UI must honor these exact mec
   - Tap any box to pick *any* model + *any* reasoning effort to compare side-by-side (zero JS, zero collapsible).
 - **Practically Unlimited Verdict (Hidden Under-the-Hood Logic · Per-Model Weekly Limit Only):**
   - Evaluated **strictly against each model's own measured weekly cap (`Wk`)** from `plan_breakdown.csv` — never assuming Astra's 3× boost for other models (`5h` is a speed breaker, not the real limit).
-  - Under the hood, checks ≥2× lifetime weekly task fit plus Codex-calibrated cache, context, cost/call, thinking/headroom, streaming speed/TTFT, and turn duration.
+  - A partial scan or fewer than two direct weekly samples gives `Est.`. Otherwise the verdict checks ≥2× lifetime weekly task fit plus Codex-calibrated cache, context, cost/call, thinking/headroom, streaming speed/TTFT, and turn duration.
   - On screen, shows only a clean verdict pill (**`✓ YES`**, **`✕ NO`**, or **`Est.`**) + estimated weekly tasks (`tasks / Wk`) — never exposing messy rule formulas.
 - **Visual 3-Way Comparison Cards Below (`A` vs. `B` vs. `C` bars & pills):**
-  - **API value:** Cost / task, Cost / call, Cost / 1M tokens, and **`Wk cap · measured`** (exposing boosts and traps side-by-side live).
+  - **API value:** Cost / task, Cost / call, Cost / 1M tokens, **`Wk cap · measured`** and **`5h cap · Est.`**. Each comes from its own window.
   - **Response:** Streaming speed (`tok/s`), First word, Time / task.
   - **Output:** Output / call, Output / task, Thinking tokens, Thinking share.
   - **Cache & tools:** Hit rate (`↑`/`↓`), observed Cache TTL (`Est.`), Tools / task (`↑`/`↓`), and Top tools.

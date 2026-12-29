@@ -218,7 +218,7 @@ pub struct CodexScanData {
     completed: std.Set<u64>,
     aborted: std.Set<u64>,
     links: Vec<EventLink>,
-    turn_max_input: Map<u64, u64>,
+    turn_first_input: Map<u64, u64>,
 }
 
 fn new_codex_scan() -> CodexScanData {
@@ -251,7 +251,7 @@ fn new_codex_scan() -> CodexScanData {
         completed: std.Set.new<u64>(),
         aborted: std.Set.new<u64>(),
         links: Vec.new<EventLink>(),
-        turn_max_input: Map.new<u64, u64>(),
+        turn_first_input: Map.new<u64, u64>(),
     }
 }
 

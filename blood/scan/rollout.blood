@@ -147,6 +147,7 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
     let forked = false
     let boundary: Option<u64> = .None
     let previous = zero_tokens()
+    let pending_message = scan.messages.len()
     let i: u64 = 0
     while i < data.len() {
         let end = (try data.find_from("\n", i)).ok() ?? data.len()
@@ -213,8 +214,8 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
             if (try root.field("payload")).ok() is .Some(p) {
                 let name = optional_text(p, "model")
                 let level = optional_text(p, "effort")
-                model = if name == "" { "unknown" } else { name }
-                effort = if level == "" { "default" } else { level }
+                model = clean_label(name, "unknown")
+                effort = clean_label(level, "default")
                 let id = optional_text(p, "turn_id")
                 if id != "" {
                     active_turn = id
@@ -249,6 +250,7 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
             let variant = "${model} (${effort})"
 
             if event_kind == "task_started" {
+                pending_message = scan.messages.len()
                 active_turn = turn.clone()
                 active_root = optional_text(p, "root_turn_id")
                 if active_root == "" { active_root = active_turn.clone() }
@@ -271,7 +273,7 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
                         turn_number: number, ttft_ms: ttft, wall_ms: wall,
                         aborted: event_kind != "task_complete",
                         has_error: turn_has_error(p),
-                        input_tokens: scan.turn_max_input.lookup(number) ?? 0,
+                        input_tokens: scan.turn_first_input.lookup(number) ?? 0,
                     })
                 }
                 if turn == "" || active_turn == turn { active_turn = ""; active_root = "" }
@@ -291,7 +293,7 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
                                 scan.messages.push(CodexMessageSpeed {
                                     ts_sec, day_local: day, hour_local: hour, variant_label: variant.clone(),
                                     turn_number: number, content_tokens, gen_ms,
-                                    input_tokens: scan.turn_max_input.lookup(number) ?? 0,
+                                    input_tokens: 0,
                                 })
                             }
                         } else if item_type == "ContextCompaction" {
@@ -323,8 +325,8 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
                 let first_fork = forked && same_tokens(previous, zero_tokens())
                 let result = reconcile_usage(event, previous, first_fork)
                 previous = event.cumulative
-                if result.duplicate || result.tokens.total == 0 { continue }
                 if result.mismatch { scan.mismatches = scan.mismatches + 1 }
+                if result.duplicate || result.tokens.total == 0 { continue }
                 let key = event_key(session, event.cumulative)
                 if scan.seen.contains(key) { continue }
                 scan.seen.insert(key)
@@ -361,8 +363,17 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
                 let session_total = scan.session_totals.lookup(session) ?? 0
                 scan.session_totals.insert(session.clone(), session_total + t.total)
                 if current != 0 {
-                    let prev_in = scan.turn_max_input.lookup(current) ?? 0
-                    if t.input > prev_in { scan.turn_max_input.insert(current, t.input) }
+                    // AgentMessage precedes the token_count that prices it.
+                    // TTFT uses only the first request, before later tool calls.
+                    if scan.turn_first_input.lookup(current).is_none() {
+                        scan.turn_first_input.insert(current, t.input)
+                    }
+                    while pending_message < scan.messages.len() {
+                        if scan.messages[pending_message].turn_number == current {
+                            scan.messages[pending_message].input_tokens = t.input
+                        }
+                        pending_message = pending_message + 1
+                    }
                 }
                 scan.links.push(EventLink { session: session.clone(), turn_number: current, root_turn: active_root.clone() })
                 if find_json_key_object(line, "rate_limits") is .Some(rl_obj) {
@@ -381,7 +392,7 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
                             week_reset: week.reset,
                         })
                         if ts_sec.to_i64() >= scan.meter_timestamp {
-                            let saved = parse_meter_text(rl_obj)
+                            let saved = reading.clone()
                             saved.measured = timestamp.clone()
                             scan.saved_meter = saved
                             scan.meter_timestamp = ts_sec.to_i64()
@@ -410,8 +421,10 @@ test "rollout scanner skips inherited fork history, duplicates, and links reques
         assert no_bound.rejected_forks == 1 && no_bound.calls.len() == 0
 
         let linked = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"chat\",\"originator\":\"codex_exec\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"turn-a\",\"model\":\"m\",\"effort\":\"high\"}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"turn_id\":\"turn-a\"}}\n{\"timestamp\":\"2026-01-01T00:00:00Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3},\"last_token_usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}}\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"turn-a\",\"duration_ms\":500,\"time_to_first_token_ms\":200}}"
+        let msg = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"item\":{\"type\":\"AgentMessage\"},\"content_token_count\":20,\"started_at_ms\":10,\"completed_at_ms\":210}}\n"
         let t2 = new_codex_scan()
-        scan_rollout(linked, mut t2)
+        scan_rollout(linked.replace("{\"timestamp\"", "${msg}{\"timestamp\""), mut t2)
+        assert t2.messages.len() == 1 && t2.messages[0].input_tokens == 2
         link_requests(mut t2)
         assert t2.calls.len() == 1 && t2.calls[0].complete && t2.calls[0].user_linked
         assert t2.turns.len() == 1 && t2.turns[0].ttft_ms == 200 && t2.turns[0].wall_ms == 500

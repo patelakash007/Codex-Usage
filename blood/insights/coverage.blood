@@ -53,6 +53,8 @@ fn build_session_stats(calls: [CodexCallSample], drows: [DailyRow]) -> SessionSt
     let low: u64 = 0
     let xhigh: u64 = 0
     let max_e: u64 = 0
+    let defaults: u64 = 0
+    let other: u64 = 0
     i = 0
     while i < calls.len() {
         let e = calls[i].effort
@@ -61,6 +63,8 @@ fn build_session_stats(calls: [CodexCallSample], drows: [DailyRow]) -> SessionSt
         else if e == "low" { low = low + 1 }
         else if e == "xhigh" { xhigh = xhigh + 1 }
         else if e == "max" { max_e = max_e + 1 }
+        else if e == "default" { defaults = defaults + 1 }
+        else { other = other + 1 }
         i = i + 1
     }
     let total_calls = calls.len()
@@ -73,6 +77,8 @@ fn build_session_stats(calls: [CodexCallSample], drows: [DailyRow]) -> SessionSt
         effort_low_x10: pct_x10_ratio(low, total_calls),
         effort_xhigh_x10: pct_x10_ratio(xhigh, total_calls),
         effort_max_x10: pct_x10_ratio(max_e, total_calls),
+        effort_default_x10: pct_x10_ratio(defaults, total_calls),
+        effort_other_x10: pct_x10_ratio(other, total_calls),
     }
 }
 
@@ -80,7 +86,7 @@ fn empty_session_stats() -> SessionStats {
     SessionStats {
         sessions: 0, median_session_sec: 0, current_streak: 0,
         effort_high_x10: 0, effort_medium_x10: 0, effort_low_x10: 0,
-        effort_xhigh_x10: 0, effort_max_x10: 0,
+        effort_xhigh_x10: 0, effort_max_x10: 0, effort_default_x10: 0, effort_other_x10: 0,
     }
 }
 
@@ -108,5 +114,5 @@ test "session clustering keeps same-second parallel calls and overnight streaks"
     assert st.sessions == 2
     assert st.median_session_sec == 600
     assert st.current_streak == 2
-    assert st.effort_max_x10 == 800
+    assert st.effort_max_x10 == 800 && st.effort_other_x10 == 200 && st.effort_default_x10 == 0
 }

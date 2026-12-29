@@ -219,10 +219,10 @@ fn fmt_quota_pct_x10000(v: u64) -> str {
     fmt_pct_x10((v + 500) / 1000)
 }
 
-// Fraction x1e8 -> plain percent string with one decimal (e.g. "82.0").
+// Fraction x1e8 -> percent, retaining all six decimal places when present (e.g. "82.0").
 fn fmt_used_pct_plain_x1e8(v: u64) -> str {
-    let pct = (v + 50000) / 100000
-    "${pct / 10}.${pct % 10}"
+    if v % 100000 == 0 { return fmt_x10_plain(v / 100000) }
+    fmt_frac_x1e8(v * 100)
 }
 
 fn safe_label(s: str) -> bool {
@@ -292,6 +292,7 @@ test "fmt_compact_u64 and fmt_money_ui format cleanly with half-up rounding" {
     assert fmt_hours_human(113) == "4d 17h"
     assert fmt_count_ui(9971) == "9,971"
     assert fmt_count_ui(13251) == "13.3K"
+    assert fmt_used_pct_plain_x1e8(18234567) == "18.23456700"
     assert fmt_quota_pct_x10000(820000) == "82.0%"
     assert fmt_commas(1234567) == "1,234,567"
     assert fmt_usd_x10000(1807383) == "180.74"

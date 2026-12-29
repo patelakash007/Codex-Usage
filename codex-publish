@@ -18,11 +18,12 @@ done
 root="$(CDPATH='' cd -- "$(dirname -- "$src")" && pwd)"
 bin="$root/blood/codex_usage"
 
-if [ ! -x "$bin" ]; then
+if [ ! -x "$bin" ] || [ -n "$(find "$root/blood" -name '*.blood' -newer "$bin" -print -quit)" ]; then
   if ! command -v blood >/dev/null 2>&1; then
-    echo "Missing compiled app at $bin and Blood compiler not found." >&2
+    echo "Codex needs a build at $bin but the Blood compiler is unavailable." >&2
     exit 1
   fi
+  export BLOOD_CC="${BLOOD_CC:-$(command -v clang)}"
   (cd "$root/blood" && blood build --release --target android-arm64 -o "codex_usage.$$" && mv -f "codex_usage.$$" codex_usage)
 fi
 

@@ -15,11 +15,15 @@ fn save_account_history(root: str, data: PlanData, now: std.time.Timestamp) need
     }
     if data.changed {
         write_history("${root}/plan_history.csv", data.periods)?
-        write_history("${root}/plan_breakdown.csv", data.details)?
+        if data.details.header.len() > 0 {
+            write_history("${root}/plan_breakdown.csv", data.details)?
+        }
     }
     if data.daily_changed { write_history("${root}/account_daily.csv", data.daily)? }
     if data.switched && !data.changed {
         atomic_text("${root}/plan_history.csv", "window,plan,start,end,as_of,start_utc,end_utc,as_of_utc,status,used_pct,accounting_complete\n")?
+    }
+    if data.switched && data.details.header.len() == 0 {
         atomic_text("${root}/plan_breakdown.csv", "window,plan,start,end,as_of,start_utc,end_utc,as_of_utc,status,dimension,category,points\n")?
     }
     if data.switched && !data.daily_changed { atomic_text("${root}/account_daily.csv", "day_utc,tokens\n")? }

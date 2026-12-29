@@ -67,6 +67,7 @@ pub struct PeriodSlice {
 }
 
 pub struct MeterCycle {
+    pub account_pct_x10: Option<u64>
     pub start_label: str
     pub end_label: str
     pub elapsed_hours: u64
@@ -98,6 +99,10 @@ pub struct BehaviorChangeRow {
     pub prior_calls: u64
     pub recent_calls: u64
     pub matched_pct: u64
+    pub matched_speed: bool
+    pub matched_think: bool
+    pub matched_ttft: bool
+    pub traffic_only: bool
     pub think_prior: u64
     pub think_recent: u64
     pub adj_think_delta_x10: u64
@@ -151,23 +156,15 @@ pub struct AnchorWeek {
 }
 
 pub struct PoolCapacity {
-    pub pool: str
     pub intervals: u64
     pub cap_5h_p50_x10000: u64
     pub cap_wk_p50_x10000: u64
-    pub cap_wk_min_x10000: u64
-    pub cap_wk_max_x10000: u64
-    pub weekly_demand_x10000: u64
-    pub demand_pct: u64
     pub exhaustions: u64
-    pub verdict: str
     pub live_5h_x10000: u64
     pub live_5h_cap_x10000: u64
-    pub live_5h_pct: u64
     pub anchored: bool
     pub month_mtd_x10000: u64
     pub month_cap_x10000: u64
-    pub month_pct: u64
     pub life_eff_wk_cap_x10000: u64
 }
 
@@ -179,7 +176,6 @@ pub struct TaskInsights {
     pub failed_tasks: u64
 }
 
-@derive(Copy)
 pub struct SessionStats {
     pub sessions: u64
     pub median_session_sec: u64
@@ -189,12 +185,16 @@ pub struct SessionStats {
     pub effort_low_x10: u64
     pub effort_xhigh_x10: u64
     pub effort_max_x10: u64
+    pub effort_default_x10: u64
+    pub effort_other_x10: u64
 }
 
 pub struct CodexInsightsBundle {
     pub discoveries: Discoveries
     pub has_scan: bool
     pub scan_calls: u64
+    pub unpriced: u64
+    pub partial: bool
     pub coverage_day: str
     pub recent_7d: PeriodSlice
     pub prior_7d: PeriodSlice

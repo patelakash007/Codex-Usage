@@ -57,7 +57,8 @@ fn regenerate_findings_md(inp: FindingsInput) -> FindingsResult {
     let priced = if inp.latest_unpriced > 0 {
         " · priced only · ${inp.latest_unpriced} calls without a saved price"
     } else { "" }
-    head.push("- API value ${fmt_dollars_x10000(inp.latest_life_usd_x10000)}${priced}\n")
+    let api = if inp.latest_calls == inp.latest_unpriced { "Unavailable" } else { fmt_dollars_x10000(inp.latest_life_usd_x10000) }
+    head.push("- API value ${api}${priced}\n")
     if inp.meter.plan != "" && inp.meter.plan != "unknown" {
         head.push("- Plan ${inp.meter.plan}\n")
     }
@@ -72,11 +73,11 @@ fn regenerate_findings_md(inp: FindingsInput) -> FindingsResult {
     head.push("- What changed: 7-day API value ${fmt_dollars_x10000(inp.prior_cost_x10000)} -> ${fmt_dollars_x10000(inp.recent_cost_x10000)} (${bsign}${fmt_dollars_x10000(inp.delta_cost_abs_x10000)})\n")
     let cap5 = if inp.cap_5h_x10000 > 0 { fmt_money_ui(inp.cap_5h_x10000) } else { "—" }
     let capw = if inp.cap_wk_x10000 > 0 { fmt_money_ui(inp.cap_wk_x10000) } else { "—" }
-    head.push("- Cap reference (median): ${cap5}/5h · ${capw}/week\n")
+    head.push("- Pool reference (median): ${cap5}/5h · ${capw}/week\n")
     if inp.today_cache_note != "" {
         head.push("- Cache vs lifetime avg: ${inp.today_cache_note}\n")
     }
-    head.push("\n## Usage by period\n\nNative Blood usage summary. [Dashboard](index.html) · [Guide](README.md)\n")
+    head.push("\n[Dashboard](index.html) · [Guide](README.md)\n")
     FindingsResult { ok: true, content: "${head}${tail}", error: "" }
 }
 

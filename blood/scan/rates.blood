@@ -136,7 +136,7 @@ test "rate book uses exact integer prices and long tier above threshold" {
     assert p.fresh_x10000 == 20000 && q.fresh_x10000 == 40000
     assert rate_for(book, "missing", 10, 0).is_none()
     assert rate_for(book, "m", 10, 1).is_none()
-    // 1M fresh @ $2.00, 500k cache @ $0.10, 100k out @ $10.00 = $2.00 + $0.05 + $1.00 = $3.05
+    // 500k fresh, 500k cached and 100k output cost $1.00 + $0.05 + $1.00.
     let scan = new_codex_scan()
     scan.calls.push(CodexCallSample {
         session_number: 1, chat_number: 1, task_id: 1, ts_sec: 1, day_local: "2026-12-27", hour_local: 12,

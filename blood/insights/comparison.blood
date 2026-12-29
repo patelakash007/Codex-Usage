@@ -8,7 +8,6 @@ struct CompareTask {
     output: u64
     cost: u64
     start: u64
-    finish: u64
 }
 
 @derive(Copy)
@@ -86,11 +85,10 @@ fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [Cod
             if c.task_id > 0 && !mixed.contains(c.task_id) && (owner.lookup(c.task_id) ?? "") == name {
                 let t = tasks.remove(c.task_id) ?? CompareTask {
                     day: c.day_local.clone(), output: 0, cost: 0,
-                    start: c.ts_sec, finish: c.ts_sec,
+                    start: c.ts_sec,
                 }
                 if c.ts_sec > 0 {
                     if t.start == 0 || c.ts_sec < t.start { t.start = c.ts_sec; t.day = c.day_local.clone() }
-                    if c.ts_sec > t.finish { t.finish = c.ts_sec }
                 }
                 t.cost = t.cost + c.cost_micro
                 t.output = t.output + c.out
@@ -133,9 +131,11 @@ fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [Cod
     let tu: u64 = 0
     while tu < turns.len() {
         let t = turns[tu]
-        if t.variant_label == name && !t.aborted && t.wall_ms > 0 && t.day_local >= span.prior && t.day_local <= span.end {
-            let w: u64 = if t.day_local < span.recent { 0 } else { 1 }
-            durations[w].push(t.wall_ms)
+        if !t.aborted && !t.has_error && t.wall_ms > 0 {
+            if tasks.get_view(t.turn_number) is .Some(task) && task.day >= span.prior && task.day <= span.end {
+                let w: u64 = if task.day < span.recent { 0 } else { 1 }
+                durations[w].push(t.wall_ms)
+            }
         }
         tu = tu + 1
     }
@@ -154,7 +154,7 @@ fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [Cod
 // hardcoding multipliers. Requires >=2x weekly headroom plus >=4 signals.
 fn weekly_fit(m: ModelStat, demand: u64) -> str {
     let budget = m.cap_wk_x10000
-    if m.calls < 50 || m.tasks < 10 || m.unpriced > 0 || budget == 0
+    if m.calls < 50 || m.tasks < 10 || m.unpriced > 0 || budget == 0 || m.cap_samples < 2
         || m.mean_cost_task_x10000 == 0 || demand == 0
         || m.ttft_p50_ms == 0 || m.tok_per_sec_x10 == 0 || m.task_dur_p50_ms == 0 { return "Est." }
     let weekly_fit_tasks = budget / m.mean_cost_task_x10000
@@ -228,6 +228,9 @@ test "weekly fit uses each model's own measured weekly cap" {
     }
     assert weekly_fit(m, 400) == "✓ YES"
     assert weekly_fit(m, 501) == "✕ NO"
+    let sparse = m.clone()
+    sparse.cap_samples = 1
+    assert weekly_fit(sparse, 400) == "Est."
     let no_cap = m.clone()
     no_cap.cap_wk_x10000 = 0
     assert weekly_fit(no_cap, 400) == "Est."

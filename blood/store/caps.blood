@@ -70,8 +70,7 @@ fn same_cap_window(a: CapCheck, b: CapCheck) -> bool {
 fn collect_cap_checks(checks: [CapCheck], window: str, mut out: Vec<CapPoint>) {
     if checks.len() < 2 { return }
     let threshold: u64 = if window == "short" { 5000000 } else { 2000000 }
-    // Sanity floor: a full-window cap below this is an off-device jump, not
-    // the user's phone spend. Real Codex caps sit well above these floors.
+    // Keep the historical pool reference filter separate from per-model fits.
     let floor_x10000: u64 = if window == "short" { 100000 } else { 400000 }
     let base: u64 = 0
     let i: u64 = 1
@@ -200,6 +199,16 @@ fn sort_cap_points(pts: Vec<CapPoint>) -> Vec<CapPoint> {
     out
 }
 
+// Floors apply only to pool references. Model caps have separate evidence.
+fn comparable_caps(rows: [CapRow], rate: str) -> Vec<CapRow> {
+    let valid = Vec.new<CapRow>()
+    for row in rows {
+        let floor: u64 = if row.window == "short" { 100000 } else { 400000 }
+        if row.rate_id == rate && row.cap_x10000 >= floor { valid.push(row.clone()) }
+    }
+    valid
+}
+
 fn build_cap_history(history_rows: [HistoryRow], scan: CodexScanData, existing: Vec<CapRow>, rate_id: str, scan_quality: bool) -> CapBuildResult needs { std.sys.Clock } {
     let points = Vec.new<CapPoint>()
     let short_hist = Vec.new<CapCheck>()
@@ -225,11 +234,9 @@ fn build_cap_history(history_rows: [HistoryRow], scan: CodexScanData, existing: 
     let ei: u64 = 0
     while ei < existing.len() {
         let p = cap_point_from_row(existing[ei])
-        let floor_x10000: u64 = if p.window == "short" { 100000 } else { 400000 }
-        if p.cap_x10000 >= floor_x10000 {
-            let key = "${p.window}|${p.start}|${p.end}|${p.rate_id}"
-            if seen.insert(key) { merged.push(p) }
-        }
+        // Existing observations stay on disk, even if no longer comparable.
+        seen.insert("${p.window}|${p.start}|${p.end}|${p.rate_id}")
+        merged.push(p)
         ei = ei + 1
     }
     let pi: u64 = 0
@@ -271,4 +278,10 @@ test "cap intervals require meaningful spend and quota movement" {
     collect_cap_checks(off.view_of(), "short", mut out2)
     assert out2.len() == 1
     assert out2[0].cap_x10000 == 200000
+    let low = CapRow { window: "week", start: "a", end: "b", points_x10000: 20000, cap_x10000: 300000, rate_id: "r" }
+    assert comparable_caps([low.clone()], "r").len() == 0
+    provide { std.sys.Clock.Fixed } {
+        let result = build_cap_history([], new_codex_scan(), [low], "r", false)
+        assert result.count == 1 && result.text.contains("0.30000000")
+    }
 }

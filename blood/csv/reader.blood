@@ -304,10 +304,11 @@ fn read_history(path: str) -> HistoryData needs { std.sys.Fs } {
     let .Some(content) = content_opt else {
         return HistoryData { header: [], rows: [], valid: !exists }
     }
-    let .Some(parsed) = parse_csv(content) else {
+    let csv = if content.starts_with("﻿") { content[3..content.len()].clone() } else { content }
+    let .Some(parsed) = parse_csv(csv) else {
         return HistoryData { header: [], rows: [], valid: false }
     }
-    if parsed.len() == 0 { return HistoryData { header: [], rows: [], valid: true } }
+    if parsed.len() == 0 { return HistoryData { header: [], rows: [], valid: false } }
     let header = parsed[0].clone()
     let names = std.Set.new<str>()
     for name in header {
@@ -323,6 +324,17 @@ fn read_history(path: str) -> HistoryData needs { std.sys.Fs } {
         i = i + 1
     }
     HistoryData { header, rows, valid: true }
+}
+
+// Missing files can be initialized. A damaged existing table must never
+// become an empty or zero-filled replacement.
+fn has_columns(data: HistoryData, names: [str]) -> bool {
+    if !data.valid { return false }
+    if data.header.len() == 0 { return data.rows.len() == 0 }
+    for name in names {
+        if !data.header.contains(name) { return false }
+    }
+    true
 }
 
 fn history_text(contents: HistoryData) -> str {

@@ -77,25 +77,17 @@ fn build_anomaly_days(drows: [DailyRow]) -> Vec<DayHeatCell> {
         }
         i = i + 1
     }
-    let out = Vec.new<DayHeatCell>()
-    let used = Vec.filled<bool>(raw.len(), false)
-    let k: u64 = 0
-    while k < raw.len() && k < 3 {
-        let best: u64 = std.u64.MAX
-        let j: u64 = 0
-        while j < raw.len() {
-            if !used[j] && (best == std.u64.MAX || raw[j].cost_x10000 > raw[best].cost_x10000) {
-                best = j
-            }
-            j = j + 1
+    // The card shows the total count and the largest spike's date.
+    let j: u64 = 1
+    while j < raw.len() {
+        if raw[j].cost_x10000 > raw[0].cost_x10000 {
+            let first = raw[0].clone()
+            raw[0] = raw[j].clone()
+            raw[j] = first
         }
-        if best != std.u64.MAX {
-            used[best] = true
-            out.push(raw[best].clone())
-        }
-        k = k + 1
+        j = j + 1
     }
-    out
+    raw
 }
 
 fn empty_task_insights() -> TaskInsights {
@@ -121,4 +113,8 @@ test "anomaly days detect spikes even with fewer than 20 active days" {
     }
     let spikes = build_anomaly_days(rows.view_of())
     assert spikes.len() == 1 && spikes[0].day == "2026-12-12"
+    let more = Vec.new<DailyRow>()
+    while more.len() < 36 { more.push(rows[0].clone()) }
+    while more.len() < 40 { more.push(rows[11].clone()) }
+    assert build_anomaly_days(more.view_of()).len() == 4
 }

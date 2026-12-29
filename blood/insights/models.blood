@@ -110,9 +110,11 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
     let tu: u64 = 0
     while tu < turns.len() {
         let t = turns[tu]
-        if !t.aborted {
+        if !t.aborted && !t.has_error {
             if t.ttft_ms > 0 { push_median_map(mut m_ttft, t.variant_label, t.ttft_ms) }
-            if t.wall_ms > 0 { push_median_map(mut m_wall, t.variant_label, t.wall_ms) }
+            if t.wall_ms > 0 && task_map.get_view(t.turn_number) is .Some(task) && !task.mixed {
+                push_median_map(mut m_wall, task.model_key, t.wall_ms)
+            }
         }
         tu = tu + 1
     }

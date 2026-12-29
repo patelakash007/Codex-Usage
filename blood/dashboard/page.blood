@@ -30,12 +30,7 @@ fn render_codex_dashboard(history: HistorySummary, ins: CodexInsightsBundle) -> 
 }
 
 test "Five tabs, live variant defaults and public dashboard boundaries" {
-    let s = HistorySummary {
-        rows: 10, days: 5, tok_max: 50000000, tok_p50: 10000000, tok_p95: 40000000,
-        latest_calls: 100, latest_life_tokens: 100000000, latest_life_usd_x10000: 500000,
-        latest_5h_tokens: 5000000, latest_5h_usd_x10000: 20000,
-        usd_5h_p50_x10000: 15000, usd_5h_p95_x10000: 30000, usd_5h_peak_x10000: 40000,
-    }
+    let s = HistorySummary { usd_5h_p50_x10000: 15000, usd_5h_peak_x10000: 40000 }
     let p7 = PeriodSlice {
         label: "This meter week", start_day: "2026-12-25", end_day: "2026-12-28", days: 4, calls: 120, tasks: 12,
         fresh_in: 3000000, cache_read: 55000000, out: 2000000, thinking: 800000, visible: 1200000,
@@ -69,7 +64,7 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
     ]
     let behavior: Vec<BehaviorChangeRow> = [
         BehaviorChangeRow { prior_cost: 1000, recent_cost: 2000, model_name: "gpt-6.3-astra (high)",
-            prior_calls: 100, recent_calls: 120, matched_pct: 80,
+            prior_calls: 100, recent_calls: 120, matched_pct: 80, matched_speed: true, matched_think: true, matched_ttft: true, traffic_only: false,
             think_prior: 300, think_recent: 360, adj_think_delta_x10: 200, adj_think_neg: false, think_from_zero: false,
             ttft_prior: 1300, ttft_recent: 1200, adj_ttft_delta_x10: 80, adj_ttft_neg: true,
             raw_out_prior: 500, raw_out_recent: 550, prompt_prior: 50000, prompt_recent: 65000,
@@ -104,10 +99,9 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
     ins.compactions = 1
     ins.total_tools = 0
     ins.total_tool_failures = 0
-    ins.cap = PoolCapacity { pool: "codex", intervals: 10, cap_5h_p50_x10000: 300000, cap_wk_p50_x10000: 1200000,
-        cap_wk_min_x10000: 1150000, cap_wk_max_x10000: 1220000, weekly_demand_x10000: 300000, demand_pct: 25,
-        exhaustions: 0, verdict: "Comfortable at your pace", live_5h_x10000: 100000, live_5h_cap_x10000: 300000, live_5h_pct: 33,
-        anchored: true, month_mtd_x10000: 900000, month_cap_x10000: 5142857, month_pct: 18, life_eff_wk_cap_x10000: 1200000 }
+    ins.cap = PoolCapacity { intervals: 10, cap_5h_p50_x10000: 300000, cap_wk_p50_x10000: 1200000,
+        exhaustions: 0, live_5h_x10000: 100000, live_5h_cap_x10000: 300000,
+        anchored: true, month_mtd_x10000: 900000, month_cap_x10000: 5142857, life_eff_wk_cap_x10000: 1200000 }
     ins.anchor_weeks = aw
     ins.hour_12_calls = [10, 20, 5, 2, 1, 2, 3, 4, 8, 12, 15, 18]
     ins.night_share_pct = 63
@@ -122,7 +116,10 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
     mut_m.tasks = 2
     assert weekly_fit(mut_m, 400) == "Est."
 
+    ins.unpriced = 7
     let html = render_codex_dashboard(s, ins)
+    assert html.contains("priced only") && html.contains("Default") && html.contains("Max")
+    assert html.contains("5h cap · Est.") && html.contains("Wk cap · measured")
     assert !html.contains("<script") && !html.contains("<table") && !html.contains("<details")
     assert !html.contains("Quota left") && !html.contains("Cache saved") && !html.contains("vs 0%")
     assert html.contains("Lifetime tokens") && html.contains("60.0M")

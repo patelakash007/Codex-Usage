@@ -5,10 +5,12 @@ namespace codex_usage
 fn append_reading(mut data: HistoryData, fields: Map<str, str>) -> bool {
     if data.rows.len() > 0 {
         let last = data.rows[data.rows.len() - 1].clone()
-        let keys: Vec<str> = ["short", "short_reset", "week", "week_reset", "calls", "total", "cost"]
+        let keys: Vec<str> = ["short", "short_reset", "short_min", "week", "week_reset", "week_min",
+            "scope", "plan", "live", "quality", "rate_id", "reset_credits", "unpriced",
+            "local_5h_calls", "local_5h_tokens", "local_5h_cost", "calls", "total", "cost"]
         let same = for key in keys {
             let at = column(data.header.view_of(), key)
-            if at >= data.header.len() || cell(last.view_of(), at) != (fields.lookup(key) ?? "") {
+            if cell(last.view_of(), at) != (fields.lookup(key) ?? "") {
                 break false
             }
         } else { true }
@@ -38,4 +40,9 @@ test "append_reading skips an identical snapshot and appends a changed one" {
     fields.insert("calls", "11")
     assert append_reading(mut data, fields)
     assert data.rows.len() == 2
+    fields.insert("local_5h_calls", "2")
+    assert append_reading(mut data, fields)
+    fields.insert("reset_credits", "1")
+    assert append_reading(mut data, fields)
+    assert !append_reading(mut data, fields)
 }

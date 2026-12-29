@@ -4,7 +4,7 @@ namespace codex_usage
 
 fn empty_meter_cycle() -> MeterCycle {
     MeterCycle {
-        start_label: "", end_label: "", elapsed_hours: 0, complete: false,
+        account_pct_x10: .None, start_label: "", end_label: "", elapsed_hours: 0, complete: false,
         calls: 0, tasks: 0, total_tokens: 0, cost_x10000: 0,
         eff_cap_wk_x10000: 0, quota_pct_x10: 0,
         cache_hit_x10: 0, thinking_share_x10: 0, avg_cost_task_x10000: 0,
@@ -40,6 +40,7 @@ fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, co
     let elapsed_h = if end_sec > start_sec { (end_sec - start_sec) / 3600 } else { 0 }
     let (q_pct_x10, eff_cap) = weighted_quota_usage(calls, start_sec, end_sec, model_caps, fallback_wk_cap, false)
     MeterCycle {
+        account_pct_x10: .None,
         start_label: fmt_epoch_short(start_sec),
         end_label: fmt_epoch_short(end_sec),
         elapsed_hours: elapsed_h,
@@ -58,6 +59,7 @@ fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, co
 
 @derive(Copy)
 struct CycleSpan {
+    account_pct_x10: Option<u64>
     start_sec: u64
     end_sec: u64
     as_of_sec: u64
@@ -115,14 +117,14 @@ fn plan_weekly_spans(plan_rows: [PlanRow]) -> Vec<CycleSpan> {
                     if diff < 3600 {
                         matched = true
                         if asof > cur.as_of_sec || (asof == cur.as_of_sec && e < cur.end_sec) {
-                            dedup[k] = CycleSpan { start_sec: s, end_sec: e, as_of_sec: asof }
+                            dedup[k] = CycleSpan { account_pct_x10: if asof >= e { r.account_pct_x10 } else { .None }, start_sec: s, end_sec: e, as_of_sec: asof }
                         }
                         break
                     }
                     k = k + 1
                 }
                 if !matched {
-                    dedup.push(CycleSpan { start_sec: s, end_sec: e, as_of_sec: asof })
+                    dedup.push(CycleSpan { account_pct_x10: if asof >= e { r.account_pct_x10 } else { .None }, start_sec: s, end_sec: e, as_of_sec: asof })
                 }
             }
         }
@@ -133,7 +135,7 @@ fn plan_weekly_spans(plan_rows: [PlanRow]) -> Vec<CycleSpan> {
     while i + 1 < sorted.len() {
         if sorted[i].end_sec > sorted[i + 1].start_sec {
             let cur = sorted[i]
-            sorted[i] = CycleSpan { start_sec: cur.start_sec, end_sec: sorted[i + 1].start_sec, as_of_sec: cur.as_of_sec }
+            sorted[i] = CycleSpan { account_pct_x10: .None, start_sec: cur.start_sec, end_sec: sorted[i + 1].start_sec, as_of_sec: cur.as_of_sec }
         }
         i = i + 1
     }
@@ -183,7 +185,7 @@ fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCal
                 let raw_s = if re > week_sec { re - week_sec } else { 0 }
                 let rs = if prev_end > raw_s { prev_end } else { raw_s }
                 if re > rs {
-                    closed_spans.push(CycleSpan { start_sec: rs, end_sec: re, as_of_sec: 0 })
+                    closed_spans.push(CycleSpan { account_pct_x10: .None, start_sec: rs, end_sec: re, as_of_sec: 0 })
                     prev_end = re
                 }
             }
@@ -195,16 +197,26 @@ fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCal
     let ci: u64 = 0
     while ci < closed_spans.len() {
         let cs = closed_spans[ci]
-        completed.push(slice_meter_window(calls, cs.start_sec, cs.end_sec, true, model_caps, fallback_wk_cap))
+        let closed = slice_meter_window(calls, cs.start_sec, cs.end_sec, true, model_caps, fallback_wk_cap)
+        closed.account_pct_x10 = cs.account_pct_x10
+        completed.push(closed)
         ci = ci + 1
     }
 
     // Current cycle end: latest live/saved week_reset, or an active plan span.
-    let cur_end: u64 = if resets.len() > 0 { resets[resets.len() - 1] } else { 0 }
+    let cur_end: u64 = 0
+    let hi = hrows.len()
+    while hi > 0 {
+        hi = hi - 1
+        if hrows[hi].week_reset > 0 {
+            if hrows[hi].week_reset > now_sec { cur_end = hrows[hi].week_reset }
+            break
+        }
+    }
     let cur_start: u64 = 0
     if spans.len() > 0 {
         let last_p = spans[spans.len() - 1]
-        if last_p.end_sec > now_sec {
+        if last_p.start_sec <= now_sec && last_p.end_sec > now_sec {
             if cur_end == 0 || (cur_end >= last_p.end_sec && cur_end - last_p.end_sec < 3600)
                 || (last_p.end_sec > cur_end && last_p.end_sec - cur_end < 3600) {
                 cur_end = last_p.end_sec
@@ -212,17 +224,12 @@ fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCal
             }
         }
     }
-    if cur_end == 0 && closed_spans.len() == 0 {
+    if cur_end == 0 {
         return MeterWeekPair {
             has_pair: false, matched_hours: 0,
             current: empty_meter_cycle(), prior_full: empty_meter_cycle(),
             prior_matched: empty_meter_cycle(), completed,
         }
-    }
-    if cur_end == 0 {
-        let last_c = closed_spans[closed_spans.len() - 1]
-        cur_start = last_c.start_sec
-        cur_end = last_c.end_sec
     }
     let last_closed_end: u64 = if closed_spans.len() > 0 {
         closed_spans[closed_spans.len() - 1].end_sec
@@ -248,7 +255,9 @@ fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCal
         let pm_end = if p.start_sec + matched_sec < p.end_sec {
             p.start_sec + matched_sec
         } else { p.end_sec }
-        prior_matched = slice_meter_window(calls, p.start_sec, pm_end, true, model_caps, fallback_wk_cap)
+        if pm_end == p.start_sec + matched_sec {
+            prior_matched = slice_meter_window(calls, p.start_sec, pm_end, true, model_caps, fallback_wk_cap)
+        }
     }
 
     MeterWeekPair {
@@ -274,14 +283,21 @@ test "5h meter starts at the account anchor and expires safely" {
 
 test "plan weekly spans deduplicate same start by latest as_of and stay non-overlapping" {
     let rows: Vec<PlanRow> = [
-        PlanRow { window: "Weekly", start_utc: "2026-12-20T14:23:53Z", end_utc: "2026-12-27T14:23:53Z", as_of_utc: "2026-12-23T00:00:00Z" },
-        PlanRow { window: "Weekly", start_utc: "2026-12-20T14:23:09Z", end_utc: "2026-12-25T22:47:58Z", as_of_utc: "2026-12-29T00:00:00Z" },
-        PlanRow { window: "Weekly", start_utc: "2026-12-26T05:08:16Z", end_utc: "2027-01-02T05:08:16Z", as_of_utc: "2026-12-27T00:00:00Z" },
-        PlanRow { window: "Weekly", start_utc: "2026-12-26T05:08:16Z", end_utc: "2026-12-27T01:19:55Z", as_of_utc: "2026-12-29T00:00:00Z" },
-        PlanRow { window: "Weekly", start_utc: "2026-12-28T04:22:36Z", end_utc: "2026-12-28T23:21:39Z", as_of_utc: "2026-12-29T00:00:00Z" },
+        PlanRow { account_pct_x10: .None, window: "Weekly", start_utc: "2026-12-20T14:23:53Z", end_utc: "2026-12-27T14:23:53Z", as_of_utc: "2026-12-23T00:00:00Z" },
+        PlanRow { account_pct_x10: .None, window: "Weekly", start_utc: "2026-12-20T14:23:09Z", end_utc: "2026-12-25T22:47:58Z", as_of_utc: "2026-12-29T00:00:00Z" },
+        PlanRow { account_pct_x10: .None, window: "Weekly", start_utc: "2026-12-26T05:08:16Z", end_utc: "2027-01-02T05:08:16Z", as_of_utc: "2026-12-27T00:00:00Z" },
+        PlanRow { account_pct_x10: .None, window: "Weekly", start_utc: "2026-12-26T05:08:16Z", end_utc: "2026-12-27T01:19:55Z", as_of_utc: "2026-12-29T00:00:00Z" },
+        PlanRow { account_pct_x10: .None, window: "Weekly", start_utc: "2026-12-28T04:22:36Z", end_utc: "2026-12-28T23:21:39Z", as_of_utc: "2026-12-29T00:00:00Z" },
     ]
     let spans = plan_weekly_spans(rows.view_of())
     assert spans.len() == 3
     assert spans[0].end_sec < spans[1].start_sec
     assert spans[1].end_sec < spans[2].start_sec
+}
+
+test "account usage only appears for a fully reported closed cycle" {
+    let raw = std.bytes.of_str("window,start_utc,end_utc,as_of_utc,used_pct,accounting_complete\nWeekly,2026-12-20T00:00:00Z,2026-12-21T00:00:00Z,2026-12-22T00:00:00Z,19.63564754,True\nWeekly,2026-12-22T00:00:00Z,2026-12-23T00:00:00Z,2026-12-22T12:00:00Z,7.0,True\n")
+    let rows = parse_plan_table(raw.view_of())
+    let spans = plan_weekly_spans(rows.view_of())
+    assert spans[0].account_pct_x10 == .Some(196) && spans[1].account_pct_x10.is_none()
 }

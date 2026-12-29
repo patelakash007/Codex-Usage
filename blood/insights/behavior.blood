@@ -86,10 +86,10 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
                 if tps > 0 {
                     if m.day_local < recent_start {
                         p_tps.push(tps)
-                        p_s_speed[st].push(tps)
+                        if m.input_tokens > 0 { p_s_speed[st].push(tps) }
                     } else {
                         r_tps.push(tps)
-                        r_s_speed[st].push(tps)
+                        if m.input_tokens > 0 { r_s_speed[st].push(tps) }
                     }
                 }
             }
@@ -99,19 +99,19 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
         let ti: u64 = 0
         while ti < turns.len() {
             let t = turns[ti]
-            if t.variant_label == label && t.day_local >= prior_start && t.day_local <= end_day && !t.aborted {
+            if t.variant_label == label && t.day_local >= prior_start && t.day_local <= end_day && !t.aborted && !t.has_error {
                 let band = traffic_band(t.hour_local)
                 let st = prompt_stratum(t.input_tokens) + 4 * band
                 if t.day_local < recent_start {
                     if t.ttft_ms > 0 {
                         p_ttft.push(t.ttft_ms)
-                        p_s_tt[st].push(t.ttft_ms)
+                        if t.input_tokens > 0 { p_s_tt[st].push(t.ttft_ms) }
                         p_b_tt[band].push(t.ttft_ms)
                     }
                 } else {
                     if t.ttft_ms > 0 {
                         r_ttft.push(t.ttft_ms)
-                        r_s_tt[st].push(t.ttft_ms)
+                        if t.input_tokens > 0 { r_s_tt[st].push(t.ttft_ms) }
                         r_b_tt[band].push(t.ttft_ms)
                     }
                 }
@@ -140,7 +140,6 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
             let speed_r: u64 = 0
             let matched_p: u64 = 0
             let matched_r: u64 = 0
-            let use_think = p_th.len() > 0 || r_th.len() > 0
             let s: u64 = 0
             while s < 12 {
                 let pn = p_s_th[s].len()
@@ -167,16 +166,17 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
                     speed_w = speed_w + w
                     speed_p = speed_p + median_u64(p_s_speed[s]) * w
                     speed_r = speed_r + median_u64(r_s_speed[s]) * w
-                    if !use_think || (pn >= 3 && rn >= 3) {
-                        matched_p = matched_p + (if use_think { pn } else { sp })
-                        matched_r = matched_r + (if use_think { rn } else { sr })
+                    if pn >= 3 && rn >= 3 {
+                        matched_p = matched_p + pn
+                        matched_r = matched_r + rn
                     }
                 }
                 s = s + 1
             }
 
             // When 12-band turn counts are sparse, match turn TTFT across the 3 IST traffic bands.
-            if tt_w_sum < 4 {
+            let traffic_only = tt_w_sum < 4
+            if traffic_only {
                 tt_w_sum = 0
                 tt_p_w = 0
                 tt_r_w = 0
@@ -197,7 +197,7 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
             let matched_pct = rounded_mean((matched_p + matched_r) * 100, pc + rc)
             let speed_diff = if speed_r > speed_p { speed_r - speed_p } else { speed_p - speed_r }
             let speed_shift = pct_x10_ratio(speed_diff, speed_p) >= 200
-            let think_from_zero = use_think && th_p_w == 0 && th_r_w > 0
+            let think_from_zero = th_p_w == 0 && th_r_w > 0
             let adj_th_neg = th_r_w < th_p_w
             let adj_th_diff = if adj_th_neg { th_p_w - th_r_w } else { th_r_w - th_p_w }
             let adj_th_pct = if th_p_w > 0 { (adj_th_diff * 1000 + th_p_w / 2) / th_p_w } else { 0 }
@@ -207,11 +207,11 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
             let raw_th_diff = if raw_th_r > raw_th_p { raw_th_r - raw_th_p } else { raw_th_p - raw_th_r }
             let raw_th_pct = if raw_th_p > 0 { (raw_th_diff * 1000 + raw_th_p / 2) / raw_th_p } else { 0 }
 
-            let verdict = if pc < 8 || rc < 8 || (use_think && w_sum < 6) || tt_w_sum < 4 || speed_w < 4 || matched_pct < 50 {
+            let verdict = if pc < 8 || rc < 8 || w_sum < 6 || tt_w_sum < 4 || speed_w < 4 || matched_pct < 50 {
                 "Limited match"
-            } else if speed_shift || (use_think && adj_th_pct >= 200) || adj_tt_pct >= 200 || (think_from_zero && raw_th_r >= 50) {
+            } else if speed_shift || adj_th_pct >= 200 || adj_tt_pct >= 200 || (think_from_zero && rounded_mean(th_r_w, w_sum) >= 50) {
                 "Observed shift"
-            } else if use_think && raw_th_pct >= 250 && adj_th_pct < 150 {
+            } else if raw_th_pct >= 250 && adj_th_pct < 150 {
                 "Workload mix shift"
             } else {
                 "Steady"
@@ -224,6 +224,10 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
                 prior_calls: pc,
                 recent_calls: rc,
                 matched_pct: matched_pct,
+                matched_speed: speed_w > 0,
+                matched_think: w_sum > 0,
+                matched_ttft: tt_w_sum > 0,
+                traffic_only,
                 think_prior: if w_sum > 0 { rounded_mean(th_p_w, w_sum) } else { raw_th_p },
                 think_recent: if w_sum > 0 { rounded_mean(th_r_w, w_sum) } else { raw_th_r },
                 adj_think_delta_x10: adj_th_pct,
@@ -276,7 +280,7 @@ fn build_peak_bands(calls: [CodexCallSample], messages: [CodexMessageSpeed], tur
     let ti: u64 = 0
     while ti < turns.len() {
         let t = turns[ti]
-        if !t.aborted && t.ttft_ms > 0 {
+        if !t.aborted && !t.has_error && t.ttft_ms > 0 {
             let b = traffic_band(t.hour_local)
             ttfts[b].push(t.ttft_ms)
         }

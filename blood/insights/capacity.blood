@@ -32,12 +32,12 @@ fn build_model_caps(brows: [PlanBreakdownRow], calls: [CodexCallSample]) -> Map<
             let s = parse_rfc3339_sec(r.start_utc)
             let e = parse_rfc3339_sec(r.end_utc)
             let a = parse_rfc3339_sec(r.as_of_utc)
-            if s > 1600000000 && e > s {
+            if s > 1600000000 && e > s && a > s {
                 let sh = s / 3600
-                let cut = if a > s && a < e { a } else { e }
+                let cut = if a < e { a } else { e }
                 let key = "${r.window}|${sh}|${r.dimension}|${r.category}"
                 let replace = match dedup.get_view(key) {
-                    .Some(prev) => a > prev.as_of_sec,
+                    .Some(prev) => a > prev.as_of_sec || (a == prev.as_of_sec && cut < prev.cut_end),
                     .None => true,
                 }
                 if replace {
@@ -65,7 +65,7 @@ fn build_model_caps(brows: [PlanBreakdownRow], calls: [CodexCallSample]) -> Map<
             if b.dimension == "surface" {
                 let wk = "${b.window}|${b.start_hour}"
                 win_total.insert(wk.clone(), (win_total.lookup(wk) ?? 0) + b.points_x1e8)
-                if b.category == "work_web" || b.category == "work_mobile" || b.category == "desktop_app" {
+                if b.category == "work_web" || b.category == "work_mobile" || b.category == "desktop_app" || b.category == "cloud" {
                     win_offdev.insert(wk.clone(), (win_offdev.lookup(wk) ?? 0) + b.points_x1e8)
                 }
             }
@@ -80,7 +80,7 @@ fn build_model_caps(brows: [PlanBreakdownRow], calls: [CodexCallSample]) -> Map<
             let wk = "${b.window}|${b.start_hour}"
             let tot_s = win_total.lookup(wk) ?? 0
             let off_s = win_offdev.lookup(wk) ?? 0
-            if tot_s > 0 && mul_div_u64(off_s, 100, tot_s) > 15 { continue }
+            if tot_s > 0 && off_s * 100 > tot_s * 15 { continue }
 
             let spend_micro: u64 = 0
             let matched_calls: u64 = 0
@@ -96,8 +96,7 @@ fn build_model_caps(brows: [PlanBreakdownRow], calls: [CodexCallSample]) -> Map<
                 ci = ci + 1
             }
             if matched_calls > 0 && unpriced == 0 && spend_micro >= 10000 {
-                let spend_x10000 = micro_to_x10000(spend_micro)
-                let cap_x10000 = mul_div_u64(spend_x10000, 10000000000, b.points_x1e8)
+                let cap_x10000 = mul_div_u64(spend_micro, 100000000, b.points_x1e8)
                 if cap_x10000 >= 5000 {
                     if b.window == "5 hours" { push_u64_map(mut caps_5h, b.category, cap_x10000) }
                     else { push_u64_map(mut caps_wk, b.category, cap_x10000) }
@@ -106,19 +105,7 @@ fn build_model_caps(brows: [PlanBreakdownRow], calls: [CodexCallSample]) -> Map<
         }
     }
 
-    // Measure median Weekly/5h ratio across models observed in both windows.
-    let ratios_x100 = Vec.new<u64>()
-    for m in caps_wk.keys_view() {
-        if caps_5h.get_view(m) is .Some(v5) && caps_wk.get_view(m) is .Some(vw) {
-            let m5 = median_u64(v5)
-            let mw = median_u64(vw)
-            if m5 > 0 && mw > m5 {
-                ratios_x100.push(mul_div_u64(mw, 100, m5))
-            }
-        }
-    }
-    let ratio_x100: u64 = if ratios_x100.len() > 0 { median_u64(ratios_x100) } else { 640 }
-
+    // A measurement is specific to one model and one window.
     let out = Map.new<str, ModelCap>()
     let models = std.Set.new<str>()
     for m in caps_5h.keys_view() { models.insert(m.clone()) }
@@ -126,17 +113,10 @@ fn build_model_caps(brows: [PlanBreakdownRow], calls: [CodexCallSample]) -> Map<
     for m in models.items_view() {
         let v5 = caps_5h.lookup(m) ?? Vec.new<u64>()
         let vw = caps_wk.lookup(m) ?? Vec.new<u64>()
-        let m5 = median_u64(v5)
-        let mw = if vw.len() > 0 { median_u64(vw) }
-            else if m5 > 0 { mul_div_u64(m5, ratio_x100, 100) }
-            else { 0 }
-        let m5_final = if m5 > 0 { m5 }
-            else if mw > 0 && ratio_x100 > 0 { mul_div_u64(mw, 100, ratio_x100) }
-            else { 0 }
         out.insert(m.clone(), ModelCap {
-            cap_5h_x10000: m5_final,
-            cap_wk_x10000: mw,
-            samples: v5.len() + vw.len(),
+            cap_5h_x10000: median_u64(v5),
+            cap_wk_x10000: median_u64(vw),
+            samples: vw.len(),
         })
     }
     out
@@ -164,24 +144,19 @@ fn weighted_quota_usage(calls: [CodexCallSample], start_sec: u64, end_sec: u64, 
     for m in by_model.keys_view() {
         let spend_micro = by_model.lookup(m) ?? 0
         let mc = model_caps.lookup(m) ?? ModelCap { cap_5h_x10000: 0, cap_wk_x10000: 0, samples: 0 }
-        let mcap = if use_5h {
-            if mc.cap_5h_x10000 > 0 { mc.cap_5h_x10000 } else { fallback_cap_x10000 }
-        } else {
-            if mc.cap_wk_x10000 > 0 { mc.cap_wk_x10000 } else { fallback_cap_x10000 }
-        }
-        if mcap > 0 {
-            quota_x1000 = quota_x1000 + mul_div_u64(spend_micro, 1000, mcap)
-        }
+        let mcap = if use_5h { mc.cap_5h_x10000 } else { mc.cap_wk_x10000 }
+        // A pool median is only a reference for an idle window.
+        if mcap == 0 { return (0, 0) }
+        quota_x1000 = quota_x1000 + mul_div_u64(spend_micro, 1000, mcap)
     }
     let pct_x10 = (quota_x1000 + 50) / 100
-    let total_x10000 = micro_to_x10000(total_micro)
     let eff_cap = if quota_x1000 > 0 {
-        mul_div_u64(total_x10000, 100000, quota_x1000)
-    } else { fallback_cap_x10000 }
+        mul_div_u64(total_micro, 1000, quota_x1000)
+    } else { 0 }
     (pct_x10, eff_cap)
 }
 
-fn build_pool_capacity(crows: [CapRow], hrows: [HistoryRow], weekly_demand_x10000: u64) -> PoolCapacity {
+fn build_pool_capacity(crows: [CapRow], hrows: [HistoryRow]) -> PoolCapacity {
     let caps_5h = Vec.new<u64>()
     let caps_wk = Vec.new<u64>()
     let i: u64 = 0
@@ -197,46 +172,24 @@ fn build_pool_capacity(crows: [CapRow], hrows: [HistoryRow], weekly_demand_x1000
     let j: u64 = 0
     while j < hrows.len() {
         let r = hrows[j]
-        if r.week_used_x10000 >= 990000 && r.week_reset > 0 {
+        if r.week_used_x10000 >= 1000000 && r.week_reset > 0 {
             hits.insert(r.week_reset)
         }
         j = j + 1
     }
     let exhaustions = hits.len()
-    let s_wk = caps_wk.clone()
-    s_wk.sort()
     let wk_p50 = median_u64(caps_wk)
-    let wk_min = if s_wk.len() > 0 { s_wk[0] } else { 0 }
-    let wk_max = if s_wk.len() > 0 { s_wk[s_wk.len() - 1] } else { 0 }
     let c5_p50 = median_u64(caps_5h)
-    let demand_pct = if wk_p50 > 0 { (weekly_demand_x10000 * 100 + wk_p50 / 2) / wk_p50 } else { 0 }
-    let verdict = if s_wk.len() < 3 {
-        "Need more cap checks"
-    } else if exhaustions > 0 && demand_pct >= 80 {
-        "Frequently constrained"
-    } else if exhaustions > 0 || demand_pct >= 65 {
-        "Occasionally constrained"
-    } else {
-        "Comfortable at your pace"
-    }
     PoolCapacity {
-        pool: "codex",
-        intervals: s_wk.len(),
+        intervals: caps_wk.len(),
         cap_5h_p50_x10000: c5_p50,
         cap_wk_p50_x10000: wk_p50,
-        cap_wk_min_x10000: wk_min,
-        cap_wk_max_x10000: wk_max,
-        weekly_demand_x10000: weekly_demand_x10000,
-        demand_pct: demand_pct,
         exhaustions: exhaustions,
-        verdict: verdict,
         live_5h_x10000: 0,
         live_5h_cap_x10000: c5_p50,
-        live_5h_pct: 0,
         anchored: false,
         month_mtd_x10000: 0,
         month_cap_x10000: 0,
-        month_pct: 0,
         life_eff_wk_cap_x10000: wk_p50,
     }
 }
@@ -247,12 +200,10 @@ test "capacity uses medians of compatible weekly caps and measures per-model cap
     rows.push(CapRow { window: "week", start: "b", end: "c", points_x10000: 100000, cap_x10000: 1200000, rate_id: "r" })
     rows.push(CapRow { window: "week", start: "c", end: "d", points_x10000: 100000, cap_x10000: 1100000, rate_id: "r" })
     rows.push(CapRow { window: "short", start: "d", end: "e", points_x10000: 100000, cap_x10000: 250000, rate_id: "r" })
-    let cap = build_pool_capacity(rows.view_of(), [], 500000)
+    let cap = build_pool_capacity(rows.view_of(), [])
     assert cap.intervals == 3
     assert cap.cap_wk_p50_x10000 == 1100000
     assert cap.cap_5h_p50_x10000 == 250000
-    assert cap.demand_pct == 45
-    assert cap.verdict == "Comfortable at your pace"
 
     // Two models in the same Weekly window with different real API-dollar caps.
     let brows: Vec<PlanBreakdownRow> = [
@@ -273,4 +224,19 @@ test "capacity uses medians of compatible weekly caps and measures per-model cap
     let (pct, eff) = weighted_quota_usage(calls.view_of(), 0, 0, mc, 1100000, false)
     assert pct == 500
     assert eff == 940000
+    assert a.cap_5h_x10000 == 0 && a.samples == 1
+    let (_, missing) = weighted_quota_usage(calls.view_of(), 0, 0, mc, 180000, true)
+    assert missing == 0
+
+    let rows5 = brows.clone()
+    rows5[1].window = "5 hours"
+    rows5[1].as_of_utc = "2026-12-21T00:00:01Z"
+    rows5[2].as_of_utc = rows5[2].start_utc.clone()
+    let caps = build_model_caps(rows5.view_of(), calls.view_of())
+    assert caps.lookup("terra").is_none()
+    let only5 = caps.lookup("astra") ?? a
+    assert only5.cap_5h_x10000 == 1100000 && only5.cap_wk_x10000 == 0 && only5.samples == 0
+    rows5[1].window = "Weekly"
+    rows5.push(PlanBreakdownRow { window: "Weekly", start_utc: "2026-12-20T00:00:00Z", end_utc: "2026-12-27T00:00:00Z", as_of_utc: "2026-12-27T00:00:00Z", dimension: "surface", category: "work_web", points_x1e8: 900000000 })
+    assert build_model_caps(rows5.view_of(), calls.view_of()).lookup("astra").is_none()
 }

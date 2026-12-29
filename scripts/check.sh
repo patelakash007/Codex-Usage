@@ -79,7 +79,7 @@ check_shell_scripts() {
 
 is_forbidden_path() {
   case "$1" in
-    blood/codex_usage|*.o|.blood|.blood/*|*/.blood|*/.blood/*|\
+    .blood-account-scope|blood/codex_usage|blood/codex_usage.*|*.o|.blood|.blood/*|*/.blood|*/.blood/*|\
     history.csv|daily_history.csv|cap_history.csv|plan_history.csv|plan_breakdown.csv|\
     account_daily.csv|account_history.json|allowance_estimates.csv|billing_history.csv|\
     change_journal.csv|model_reference_journal.csv|performance_journal.csv|\
@@ -131,6 +131,15 @@ Manual bill period
 Bearer 
 sk-proj-
 ghp_
+thread_id
+turn_id
+conversation_id
+session_id
+@gmail.
+@outlook.
+private-note
+private_user_text
+private_tool_arguments
 EOF
   for rel in index.html examples/history.csv examples/daily_history.csv examples/plan_history.csv examples/FINDINGS.md; do
     if ! materialize_path "$rel" 0; then
@@ -153,6 +162,38 @@ EOF
     fi
   done
   if [ "$priv_ok" -eq 1 ]; then pass "Public files free of blocked private/payment terms"; fi
+}
+
+# Check the actual exported header against Blood's allowlist, including
+# on CI hosts without a compiler. Fresh installs can omit optional fields.
+check_public_headers() {
+  if ! materialize_path blood/privacy/allowlist.blood 0; then
+    fail "Missing public CSV allowlists"
+    return
+  fi
+  allow_file="$MATERIALIZED_PATH"
+  for kind in history daily plan; do
+    case "$kind" in
+      history) rel=examples/history.csv ;;
+      daily) rel=examples/daily_history.csv ;;
+      plan) rel=examples/plan_history.csv ;;
+    esac
+    if ! materialize_path "$rel" 0; then fail "Missing $rel"; continue; fi
+    if ! awk -v kind="$kind" '
+      NR==FNR {
+        if ($2 == kind "_allowlist()") active=1
+        if ($1 == "}") active=0
+        if (active && $1 ~ /^cols[.]push/) { split($1, part, /"/); allowed[part[2]]=1 }
+        next
+      }
+      FNR==1 {
+        sub(/\r$/, "")
+        n=split($0, header, ",")
+        for (i=1; i<=n; i++) if (!(header[i] in allowed) || seen[header[i]]++) exit 1
+      }
+      END { if (!n) exit 1 }
+    ' "$allow_file" "$MATERIALIZED_PATH"; then fail "Unexpected public schema in $rel"; fi
+  done
 }
 
 check_html_dashboard() {
@@ -203,6 +244,7 @@ info "Running Codex-usage checks (mode: $MODE)"
 check_shell_scripts
 check_forbidden_files
 check_privacy_terms
+check_public_headers
 check_html_dashboard
 check_blood
 

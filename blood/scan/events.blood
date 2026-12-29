@@ -174,7 +174,8 @@ fn tool_duration_ms(p: std.json.Cursor) -> Option<u64> {
 }
 
 fn tool_failed(item: std.json.Cursor) -> bool {
-    optional_text(item, "status") == "failed"
+    let status = optional_text(item, "status")
+    status == "failed" || status == "declined"
 }
 
 fn tool_category(item_type: str) -> str {
@@ -184,7 +185,6 @@ fn tool_category(item_type: str) -> str {
     if item_type == "McpToolCall" { return "MCP tools" }
     if item_type == "Extension" { return "Extension" }
     if item_type == "CollabAgentToolCall" || item_type == "SubAgentActivity" { return "Helper" }
-    if item_type == "ContextCompaction" { return "Context summary" }
     // Future-proof: keep new tool item types visible instead of dropping them.
     if item_type.ends_with("ToolCall") || item_type.ends_with("Execution")
         || item_type.ends_with("Change") || item_type.ends_with("Activity") {
@@ -207,7 +207,7 @@ test "token counts validate subsets and deltas avoid underflow" {
     assert tool_category("McpToolCall") == "MCP tools"
     assert tool_category("Extension") == "Extension"
     assert tool_category("SubAgentActivity") == "Helper"
-    assert tool_category("ContextCompaction") == "Context summary"
+    assert tool_category("ContextCompaction") == ""
     assert tool_category("NewFutureToolCall") == "Other"
     assert tool_category("message") == ""
 }

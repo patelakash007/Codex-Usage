@@ -2,26 +2,6 @@ namespace codex_usage
 
 // Local calendar helpers, IST traffic bands, and prompt-size strata.
 
-fn day_key_compact(data: [u8], start: u64, end: u64) -> u64 {
-    let key: u64 = 0
-    let i = start
-    let digits: u64 = 0
-    while i < end && digits < 8 {
-        let b = data[i]
-        if b >= 48 && b <= 57 {
-            key = key * 10 + (b - 48).to_u64()
-            digits = digits + 1
-        }
-        i = i + 1
-    }
-    key
-}
-
-fn day_key_str(s: str) -> u64 {
-    let bs = std.bytes.of_str(s)
-    day_key_compact(bs.view_of(), 0, bs.len())
-}
-
 fn month_short(mm: str) -> str {
     if mm == "01" { "Jan" }
     else if mm == "02" { "Feb" }
