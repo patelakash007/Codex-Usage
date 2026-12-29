@@ -37,7 +37,6 @@ fn empty_codex_insights(cov_day: str, plan_name: str) -> CodexInsightsBundle {
         prompt_over_200k: 0,
         overall_tps_p50_x10: 0,
         compactions: 0,
-        failed_calls: 0,
         total_tools: 0,
         total_tool_failures: 0,
         cap: build_pool_capacity([], []),
@@ -115,22 +114,6 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
         mi = mi + 1
     }
 
-    let failed_turns = std.Set.new<u64>()
-    let ti: u64 = 0
-    while ti < turns.len() {
-        let t = turns[ti]
-        if t.turn_number > 0 && (t.aborted || t.has_error) { failed_turns.insert(t.turn_number) }
-        ti = ti + 1
-    }
-    let failed_calls: u64 = 0
-    ci = 0
-    while ci < calls.len() {
-        if calls[ci].task_id > 0 && failed_turns.contains(calls[ci].task_id) {
-            failed_calls = failed_calls + 1
-        }
-        ci = ci + 1
-    }
-
     let total_tool_failures: u64 = 0
     let tfi: u64 = 0
     while tfi < tools.len() {
@@ -151,7 +134,7 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
     }
 
     let cap = build_pool_capacity(crows, hrows)
-    let (_live_5h_q_x10, live_5h_eff_cap) = weighted_quota_usage(calls, cut_5h, now_sec + 1, model_caps, cap.cap_5h_p50_x10000, true)
+    let (live_5h_q_x10, live_5h_eff_cap) = weighted_quota_usage(calls, cut_5h, now_sec + 1, model_caps, cap.cap_5h_p50_x10000, true)
     let (_life_q_x10, life_eff_wk_cap) = weighted_quota_usage(calls, 0, 0, model_caps, cap.cap_wk_p50_x10000, false)
     let mtd_start_sec = if (try std.time.parse_date(mtd_start)).ok() is .Some(md) {
         let d0 = std.time.days_from_civil(md)
@@ -159,6 +142,7 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
     } else { 0 }
     let (_mtd_q_x10, mtd_eff_wk_cap) = weighted_quota_usage(calls, mtd_start_sec, now_sec + 1, model_caps, life_eff_wk_cap, false)
 
+    cap.live_5h_quota_x10 = live_5h_q_x10
     cap.live_5h_x10000 = live_5h_x
     cap.live_5h_cap_x10000 = live_5h_eff_cap
     cap.anchored = anchor_5h
@@ -214,7 +198,7 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
     let reset_credits: u64 = if hrows.len() > 0 && hrows[hrows.len() - 1].has_reset_credits {
         hrows[hrows.len() - 1].reset_credits
     } else { 0 }
-    let task_insights = build_task_insights(calls, turns, active_days)
+    let task_insights = build_task_insights(scan, active_days)
     let sessions = build_session_stats(calls, drows)
     let anomaly_days = build_anomaly_days(drows)
 
@@ -248,7 +232,6 @@ fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_row
         prompt_over_200k: p_o200,
         overall_tps_p50_x10: median_u64(all_tps),
         compactions: scan.compactions,
-        failed_calls: failed_calls,
         total_tools: tools.len(),
         total_tool_failures: total_tool_failures,
         cap: cap,

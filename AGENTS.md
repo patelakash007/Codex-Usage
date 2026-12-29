@@ -35,13 +35,14 @@ Never port assumptions blindly from `Agy-usage`. OpenAI Codex behaves differentl
 
 3. **Shortened weekly cycles (reset credits / early resets) & multi-device sharing:**
    - OpenAI shares one ChatGPT Plus quota across Termux CLI, ChatGPT Web (`work_web`), Android remote (`work_mobile`), Desktop (`desktop_app`), and Cloud. Filter out `plan_breakdown.csv` windows where off-device surfaces exceed `15%` of total surface points so remote usage never drags phone-measured caps down.
-   - Weekly windows can end early (e.g., 15h–20h cycles after reset credits). Show account utilization separately only for closed cycles with complete accounting through the end. Always read real `start_utc..end_utc` from `plan_history.csv`—never assume every weekly reset lasted 7 full days (`end - 7d`).
+   - Weekly windows can end early (e.g., 15h–20h cycles after reset credits). Show account utilization separately only for closed cycles with complete accounting through the end. Use direct model-weighted fractions for Wk and 5h utilization. For pool medians and Cap watch, retain non-overlapping intervals per meter in end-time order and preserve all source rows on disk. Always read real `start_utc..end_utc` from `plan_history.csv`—never assume every weekly reset lasted 7 full days (`end - 7d`).
 
 4. **Reasoning efforts & Codex variants:**
    - Codex exposes **5 reasoning efforts** (`low`, `medium`, `high`, `xhigh`, `max`) plus `(default)` when absent in `turn_context`, along with internal/fallback slugs (`codex-auto-review`, `gpt-reserve`).
-   - Always display `model (effort)`. Show `Default` and track `Max` explicitly—never lump `(default)` calls into `Max`. Keep unpriced models visible in call/token counts and mark dollar totals `priced only`. Estimate token budgets using matched priced tokens and micro-USD spend. Use the lifetime mix only for idle windows. Compute whole tasks per week from single-variant task spend in micro-USD.
+   - Always display `model (effort)`. Show `Default` and track `Max` explicitly—never lump `(default)` calls into `Max`. Keep unpriced models visible in call/token counts and mark dollar totals `priced only`. Estimate token budgets using matched priced tokens and micro-USD spend. Use the lifetime mix only for idle windows. Compute whole tasks per week from single-variant task spend in micro-USD. Test the 2× and 5× thresholds against the unrounded weekly task pace. Use raw token counts for the cache and thinking thresholds. Track price coverage independently for calls and single-variant tasks in each 7d period.
 
 5. **Per-call vs. per-message vs. per-turn telemetry:**
+   - Link tool events and calls to the same root task across child sessions before excluding mixed variants. Use the local turn outcome for call reliability and the root turn outcome for task reliability. Exclude unresolved outcomes from both rates.
    - Share `prompt_stratum` between Behaviour and Pattern for 50K, 100K and 200K input boundaries.
    - `token_count` events are per **API call** (tokens, cache, thinking, per-call `rate_limits`).
    - `item_completed` (`AgentMessage`) carries `content_token_count` + `started_at_ms`/`completed_at_ms` → true streaming **`tok/s`** and **`Time / reply`** (never use turn wall time for streaming speed).

@@ -189,6 +189,7 @@ fn build_pool_capacity(crows: [CapRow], hrows: [HistoryRow]) -> PoolCapacity {
         cap_5h_p50_x10000: c5_p50,
         cap_wk_p50_x10000: wk_p50,
         exhaustions: exhaustions,
+        live_5h_quota_x10: 0,
         live_5h_x10000: 0,
         live_5h_cap_x10000: c5_p50,
         anchored: false,

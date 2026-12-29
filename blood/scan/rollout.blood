@@ -109,6 +109,7 @@ fn scan_home(home: str, mut scan: CodexScanData) needs { std.sys.Fs, std.sys.Clo
 }
 
 fn link_requests(mut scan: CodexScanData) {
+    let task_by_turn = Map.new<u64, u64>()
     let i: u64 = 0
     while i < scan.links.len() {
         let link = scan.links[i].clone()
@@ -126,12 +127,21 @@ fn link_requests(mut scan: CodexScanData) {
             let c = scan.calls[i].clone()
             c.chat_number = chat
             c.task_id = root
+            if link.turn_number != 0 && root != 0 { task_by_turn.insert(link.turn_number, root) }
             c.user_linked = root != 0 && scan.users.contains(root)
             c.complete = link.turn_number != 0 && scan.completed.contains(link.turn_number)
                 && !scan.aborted.contains(link.turn_number)
             scan.calls[i] = c
         }
         i = i + 1
+    }
+    // Tool events initially carry the local turn. Resolve them to the same
+    // user task as their calls, including calls made by a child session.
+    let ti: u64 = 0
+    while ti < scan.tools.len() {
+        let turn = scan.tools[ti].task_id
+        scan.tools[ti].task_id = task_by_turn.lookup(turn) ?? turn
+        ti = ti + 1
     }
 }
 
@@ -303,7 +313,7 @@ fn scan_rollout(data: str, mut scan: CodexScanData) needs { std.sys.Clock } {
                             if category != "" {
                                 let dur = tool_duration_ms(p)
                                 scan.tools.push(CodexToolSample {
-                                    ts_sec, day_local: day, turn_number: number,
+                                    ts_sec, day_local: day, task_id: number,
                                     variant_label: variant.clone(), category,
                                     duration_ms: dur ?? 0, has_duration: dur.is_some(),
                                     failed: tool_failed(item),
@@ -428,5 +438,23 @@ test "rollout scanner skips inherited fork history, duplicates, and links reques
         link_requests(mut t2)
         assert t2.calls.len() == 1 && t2.calls[0].complete && t2.calls[0].user_linked
         assert t2.turns.len() == 1 && t2.turns[0].ttft_ms == 200 && t2.turns[0].wall_ms == 500
+    }
+}
+
+test "child tools use the root task and open turns are excluded from reliability" {
+    provide { std.sys.Clock.Fixed } {
+        let scan = new_codex_scan()
+        let usage = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3},\"last_token_usage\":{\"input_tokens\":2,\"output_tokens\":1,\"total_tokens\":3}}}}\n"
+        let parent = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"parent\",\"originator\":\"codex_exec\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"root\",\"model\":\"m\",\"effort\":\"high\"}}\n"
+        let child = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"child\",\"parent_thread_id\":\"parent\"}}\n{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"leaf\",\"root_turn_id\":\"root\",\"model\":\"m\",\"effort\":\"high\"}}\n"
+        scan_rollout("${parent}${usage}", mut scan)
+        scan_rollout("${child}${usage}{\"type\":\"event_msg\",\"payload\":{\"type\":\"turn_aborted\",\"turn_id\":\"leaf\"}}", mut scan)
+        let leaf = scan.links[1].turn_number
+        scan.tools.push(CodexToolSample { ts_sec: 1, day_local: "", task_id: leaf, variant_label: "m (high)", category: "Terminal", duration_ms: 0, has_duration: false, failed: false })
+        link_requests(mut scan)
+        assert scan.tools[0].task_id == scan.calls[0].task_id && scan.tools[0].task_id != leaf
+        let result = build_task_insights(scan, 1)
+        assert result.tasks == 1 && result.resolved_tasks == 0
+        assert result.resolved_calls == 1 && result.failed_calls == 1
     }
 }

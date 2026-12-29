@@ -7,6 +7,7 @@ struct CompareTask {
     day: str
     output: u64
     cost: u64
+    unpriced: bool
     start: u64
 }
 
@@ -15,6 +16,7 @@ pub struct TaskWindow {
     pub tasks: u64
     pub tools: u64
     pub cost_micro: u64
+    pub unpriced: bool
     pub duration_ms: u64
 }
 
@@ -27,7 +29,7 @@ pub struct VariantFacts {
 }
 
 fn empty_window() -> TaskWindow {
-    TaskWindow { tasks: 0, tools: 0, cost_micro: 0, duration_ms: 0 }
+    TaskWindow { tasks: 0, tools: 0, cost_micro: 0, unpriced: false, duration_ms: 0 }
 }
 
 fn empty_facts() -> VariantFacts {
@@ -84,12 +86,13 @@ fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [Cod
             }
             if c.task_id > 0 && !mixed.contains(c.task_id) && (owner.lookup(c.task_id) ?? "") == name {
                 let t = tasks.remove(c.task_id) ?? CompareTask {
-                    day: c.day_local.clone(), output: 0, cost: 0,
+                    day: c.day_local.clone(), output: 0, cost: 0, unpriced: false,
                     start: c.ts_sec,
                 }
                 if c.ts_sec > 0 {
                     if t.start == 0 || c.ts_sec < t.start { t.start = c.ts_sec; t.day = c.day_local.clone() }
                 }
+                if !c.known_price { t.unpriced = true }
                 t.cost = t.cost + c.cost_micro
                 t.output = t.output + c.out
                 tasks.insert(c.task_id, t)
@@ -108,6 +111,7 @@ fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [Cod
             total = total + t.output
             if t.day >= span.prior && t.day <= span.end {
                 let w: u64 = if t.day < span.recent { 0 } else { 1 }
+                if t.unpriced { windows[w].unpriced = true }
                 windows[w].tasks = windows[w].tasks + 1
                 windows[w].cost_micro = windows[w].cost_micro + t.cost
             }
@@ -117,8 +121,8 @@ fn variant_facts(calls: [CodexCallSample], tools: [CodexToolSample], turns: [Cod
     let ti: u64 = 0
     while ti < tools.len() {
         let tool = tools[ti]
-        if tool.turn_number > 0 && !mixed.contains(tool.turn_number) {
-            if tasks.get_view(tool.turn_number) is .Some(t) {
+        if tool.task_id > 0 && !mixed.contains(tool.task_id) {
+            if tasks.get_view(tool.task_id) is .Some(t) {
                 actions.push(tool.clone())
                 if t.day >= span.prior && t.day <= span.end {
                     let w: u64 = if t.day < span.recent { 0 } else { 1 }
@@ -158,21 +162,25 @@ fn weekly_task_capacity(m: ModelStat) -> u64 {
 // Weekly limit only; uses each model's own measured weekly cap (from
 // plan_breakdown.csv) so boosts and traps are reflected honestly without
 // hardcoding multipliers. Requires >=2x weekly headroom plus >=4 signals.
-fn weekly_fit(m: ModelStat, demand: u64) -> str {
+fn weekly_fit(m: ModelStat, lifetime_tasks: u64, days: u64) -> str {
+    // Keep weekly demand as a ratio until the 2x and 5x tests are complete.
+    let demand = lifetime_tasks * 7
     let budget = m.cap_wk_x10000
     if m.calls < 50 || m.tasks < 10 || m.unpriced > 0 || budget == 0 || m.cap_samples < 2
-        || m.task_cost_micro == 0 || demand == 0
+        || m.task_cost_micro == 0 || demand == 0 || days == 0
         || m.ttft_p50_ms == 0 || m.tok_per_sec_x10 == 0 || m.task_dur_p50_ms == 0 { return "Est." }
     let weekly_fit_tasks = weekly_task_capacity(m)
-    if weekly_fit_tasks < demand * 2 { return "✕ NO" }
+    if weekly_fit_tasks * days < demand * 2 { return "✕ NO" }
     let score: u64 = 0
-    if m.cache_hit_x10 >= 900 { score = score + 1 }
+    // Use token counts for the 90% cache and 55% thinking gates. The
+    // percentages on the dashboard have already been rounded for display.
+    if m.cache_read > 0 && m.cache_read >= m.fresh_in * 9 { score = score + 1 }
     if m.fresh_in <= 50000 * m.calls && m.fresh_in + m.cache_read <= 200000 * m.calls { score = score + 1 }
     // Project twice the task demand without rounding either average first.
-    let projected_micro = mul_div_u64(m.cost_micro, m.single_task_calls * demand * 2, m.calls * m.tasks)
+    let projected_micro = mul_div_u64(m.cost_micro, m.single_task_calls * demand * 2, m.calls * m.tasks * days)
     if projected_micro <= budget * 100 { score = score + 1 }
     // Deep >=5x headroom offsets high reasoning share; tighter models need <=55% thinking.
-    if weekly_fit_tasks >= demand * 5 || m.thinking_share_x10 <= 550 { score = score + 1 }
+    if weekly_fit_tasks * days >= demand * 5 || (m.out > 0 && m.thinking * 100 <= m.out * 55) { score = score + 1 }
     // Codex-calibrated streaming responsiveness (typical Codex models run 40-55 tok/s).
     if m.ttft_p50_ms <= 8500 && m.tok_per_sec_x10 >= 350 { score = score + 1 }
     if m.task_dur_p50_ms <= 180000 { score = score + 1 }
@@ -211,12 +219,15 @@ test "variant facts attribute single-model tasks and tools" {
         rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
     })
     let tools = Vec.new<CodexToolSample>()
-    tools.push(CodexToolSample { ts_sec: 11, day_local: "2026-12-28", turn_number: 1, variant_label: "m · high", category: "Terminal", duration_ms: 10, has_duration: true, failed: false })
-    tools.push(CodexToolSample { ts_sec: 12, day_local: "2026-12-28", turn_number: 2, variant_label: "m · high", category: "Read or search", duration_ms: 10, has_duration: true, failed: false })
+    tools.push(CodexToolSample { ts_sec: 11, day_local: "2026-12-28", task_id: 1, variant_label: "m · high", category: "Terminal", duration_ms: 10, has_duration: true, failed: false })
+    tools.push(CodexToolSample { ts_sec: 12, day_local: "2026-12-28", task_id: 2, variant_label: "m · high", category: "Read or search", duration_ms: 10, has_duration: true, failed: false })
     let turns = Vec.new<CodexTurnTiming>()
     turns.push(CodexTurnTiming { ts_sec: 10, day_local: "2026-12-28", hour_local: 12, variant_label: "m · high", turn_number: 1, ttft_ms: 500, wall_ms: 2000, aborted: false, has_error: false, input_tokens: 10000 })
     let facts = variant_facts(calls.view_of(), tools.view_of(), turns.view_of(), "m · high", DaySpan { prior: "2026-12-15", recent: "2026-12-22", end: "2026-12-28" })
-    assert facts.recent.tasks == 1 && facts.recent.tools == 1
+    assert facts.recent.tasks == 1 && facts.recent.tools == 1 && !facts.recent.unpriced
+    calls[0].known_price = false
+    let missing = variant_facts(calls.view_of(), tools.view_of(), turns.view_of(), "m · high", DaySpan { prior: "2026-12-15", recent: "2026-12-22", end: "2026-12-28" })
+    assert missing.recent.unpriced && !missing.prior.unpriced
     assert facts.output_task == 300 && facts.recent.duration_ms == 2000
     assert facts.tools.len() == 1 && facts.tools[0].category == "Terminal"
 }
@@ -232,8 +243,32 @@ test "weekly fit uses each model's own measured weekly cap" {
         tools_per_task_x10: 20,
         cap_5h_x10000: 180000, cap_wk_x10000: 1200000, cap_samples: 3,
     }
-    assert weekly_fit(m, 400) == "✓ YES"
-    assert weekly_fit(m, 501) == "✕ NO"
+    assert weekly_fit(m, 400, 7) == "✓ YES"
+    assert weekly_fit(m, 501, 7) == "✕ NO"
+    // 1,001 tasks over 14 days needs exactly 1,001 slots. A fractional
+    // 500.25 tasks/week also exceeds a 1,000-slot cap at 2x demand.
+    assert weekly_fit(m, 2000, 28) == "✓ YES"
+    assert weekly_fit(m, 2001, 28) == "✕ NO"
+    assert weekly_fit(m, 1001, 14) == "✕ NO"
+    assert weekly_fit(m, 0, 0) == "Est."
+    // Same task spend, different model cap. A large 5h burst cannot
+    // compensate for the smaller measured weekly allowance.
+    let trap = m.clone()
+    trap.cap_5h_x10000 = 900000
+    trap.cap_wk_x10000 = 300000
+    assert weekly_task_capacity(trap) == 250
+    assert weekly_fit(trap, 400, 7) == "✕ NO"
+    // With three other signals, a rounded 90.0% must not tip the verdict.
+    let edge = m.clone()
+    edge.ttft_p50_ms = 9000
+    edge.cache_read = 8999999
+    edge.cache_hit_x10 = cache_hit_pct_x10(edge.fresh_in, edge.cache_read)
+    assert edge.cache_hit_x10 == 900
+    assert weekly_fit(edge, 400, 7) == "✕ NO"
+    edge.cache_read = 9000000
+    assert weekly_fit(edge, 400, 7) == "✓ YES"
+    edge.thinking = 55001
+    assert weekly_fit(edge, 400, 7) == "✕ NO"
     let cheap = m.clone()
     cheap.cap_wk_x10000 = 190000
     cheap.task_cost_micro = 507750
@@ -243,11 +278,11 @@ test "weekly fit uses each model's own measured weekly cap" {
     assert weekly_task_capacity(cheap) == 0
     let sparse = m.clone()
     sparse.cap_samples = 1
-    assert weekly_fit(sparse, 400) == "Est."
+    assert weekly_fit(sparse, 400, 7) == "Est."
     let no_cap = m.clone()
     no_cap.cap_wk_x10000 = 0
-    assert weekly_fit(no_cap, 400) == "Est."
+    assert weekly_fit(no_cap, 400, 7) == "Est."
     let mut_m = m.clone()
     mut_m.tasks = 2
-    assert weekly_fit(mut_m, 400) == "Est."
+    assert weekly_fit(mut_m, 400, 7) == "Est."
 }

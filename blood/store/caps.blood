@@ -202,9 +202,16 @@ fn sort_cap_points(pts: Vec<CapPoint>) -> Vec<CapPoint> {
 // Floors apply only to pool references. Model caps have separate evidence.
 fn comparable_caps(rows: [CapRow], rate: str) -> Vec<CapRow> {
     let valid = Vec.new<CapRow>()
+    // History and rollout readings can cover the same spend. The merged
+    // rows are sorted by end time, so taking the first compatible finish
+    // retains the largest number of disjoint intervals for each meter.
+    let last_end = Map.new<str, str>()
     for row in rows {
         let floor: u64 = if row.window == "short" { 100000 } else { 400000 }
-        if row.rate_id == rate && row.cap_x10000 >= floor { valid.push(row.clone()) }
+        if row.rate_id != rate || row.cap_x10000 < floor || row.start >= row.end { continue }
+        if row.start < (last_end.lookup(row.window) ?? "") { continue }
+        valid.push(row.clone())
+        last_end.insert(row.window.clone(), row.end.clone())
     }
     valid
 }
@@ -284,4 +291,18 @@ test "cap intervals require meaningful spend and quota movement" {
         let result = build_cap_history([], new_codex_scan(), [low], "r", false)
         assert result.count == 1 && result.text.contains("0.30000000")
     }
+}
+
+test "cap watch counts overlapping readings once and keeps touching intervals" {
+    let a = CapRow { window: "week", start: "01", end: "03", points_x10000: 20000, cap_x10000: 500000, rate_id: "r" }
+    let overlap = a.clone()
+    overlap.start = "02"
+    overlap.end = "04"
+    let other = overlap.clone()
+    other.window = "short"
+    let next = a.clone()
+    next.start = "03"
+    next.end = "05"
+    let rows = comparable_caps([a, overlap, other, next], "r")
+    assert rows.len() == 3 && rows[1].window == "short" && rows[2].start == "03"
 }

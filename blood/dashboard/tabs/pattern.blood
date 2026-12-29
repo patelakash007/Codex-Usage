@@ -102,7 +102,7 @@ fn pattern(ins: CodexInsightsBundle) -> str {
     html.push(card(Card { title: "Cache after breaks", icon: "bolt", badge: "All · hit rate" }, "${plot_bars(rates.view_of(), 4, "teal", "peach")}${reuse}"))
 
     let t = ins.task_insights
-    let reliability = trio(stat(success_rate(ins.scan_calls, ins.failed_calls), "Calls"), stat(success_rate(t.tasks, t.failed_tasks), "Tasks"), stat(success_rate(ins.total_tools, ins.total_tool_failures), "Tools"))
+    let reliability = trio(stat(success_rate(t.resolved_calls, t.failed_calls), "Calls"), stat(success_rate(t.resolved_tasks, t.failed_tasks), "Tasks"), stat(success_rate(ins.total_tools, ins.total_tool_failures), "Tools"))
     reliability.push("<div class='two space'>")
     reliability.push(stat(fmt_count_ui(s.sessions), "Sessions"))
     reliability.push(stat(fmt_ms_long(s.median_session_sec * 1000), "Typical session"))

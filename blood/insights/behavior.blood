@@ -19,6 +19,8 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
     let vi: u64 = 0
     while vi < variants.len() {
         let label = variants[vi].clone()
+        let p_priced = true
+        let r_priced = true
         let p_cost: u64 = 0
         let r_cost: u64 = 0
         let p_th = Vec.new<u64>()
@@ -56,6 +58,7 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
                     p_th.push(c.thinking)
                     p_s_th[st].push(c.thinking)
                     p_out.push(c.out)
+                    if !c.known_price { p_priced = false }
                     p_cost = p_cost + c.cost_micro
                     p_prompt.push(c.fresh_in + c.cache_read)
                     p_fresh = p_fresh + c.fresh_in
@@ -64,6 +67,7 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
                     r_th.push(c.thinking)
                     r_s_th[st].push(c.thinking)
                     r_out.push(c.out)
+                    if !c.known_price { r_priced = false }
                     r_cost = r_cost + c.cost_micro
                     r_prompt.push(c.fresh_in + c.cache_read)
                     r_fresh = r_fresh + c.fresh_in
@@ -219,11 +223,13 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
 
             rows.push(BehaviorChangeRow {
                 model_name: label,
+                prior_priced: p_priced, recent_priced: r_priced,
                 prior_cost: micro_to_x10000(p_cost),
                 recent_cost: micro_to_x10000(r_cost),
                 prior_calls: pc,
                 recent_calls: rc,
                 matched_pct: matched_pct,
+                speed_shift,
                 matched_speed: speed_w > 0,
                 matched_think: w_sum > 0,
                 matched_ttft: tt_w_sum > 0,
@@ -231,12 +237,10 @@ fn build_behavior_changes(calls: [CodexCallSample], messages: [CodexMessageSpeed
                 think_prior: if w_sum > 0 { rounded_mean(th_p_w, w_sum) } else { raw_th_p },
                 think_recent: if w_sum > 0 { rounded_mean(th_r_w, w_sum) } else { raw_th_r },
                 adj_think_delta_x10: adj_th_pct,
-                adj_think_neg: adj_th_neg,
                 think_from_zero: think_from_zero,
                 ttft_prior: if tt_w_sum > 0 { rounded_mean(tt_p_w, tt_w_sum) } else { raw_tt_p },
                 ttft_recent: if tt_w_sum > 0 { rounded_mean(tt_r_w, tt_w_sum) } else { raw_tt_r },
                 adj_ttft_delta_x10: adj_tt_pct,
-                adj_ttft_neg: adj_tt_neg,
                 raw_out_prior: raw_out_p,
                 raw_out_recent: raw_out_r,
                 prompt_prior: median_u64(p_prompt),
@@ -335,6 +339,10 @@ test "behaviour shift separates matched steady from a real TTFT change" {
     assert rows.len() == 1
     assert rows[0].verdict == "Steady"
     assert rows[0].matched_pct == 100
+    let missing = calls.clone()
+    missing[0].known_price = false
+    let partial = build_behavior_changes(missing.view_of(), messages.view_of(), turns.view_of(), "2026-12-15", "2026-12-22", "2026-12-28")
+    assert !partial[0].prior_priced && partial[0].recent_priced
     // Change only recent TTFT.
     let t2 = Vec.new<CodexTurnTiming>()
     let ti: u64 = 0

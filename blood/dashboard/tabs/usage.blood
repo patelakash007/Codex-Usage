@@ -1,7 +1,6 @@
 namespace codex_usage
 
-fn metered(label: str, spent: u64, cap: u64, color: str, valid: bool) -> str {
-    let pct = pct_x10_ratio(spent, cap)
+fn metered(label: str, spent: u64, cap: u64, pct: u64, color: str, valid: bool) -> str {
     let share = shown(fmt_pct_x10(pct), cap > 0 && valid)
     let amount = shown(fmt_money_ui(spent), valid)
     let limit = shown(fmt_money_ui(cap), cap > 0)
@@ -17,9 +16,13 @@ fn cycle_tile(w: MeterWeekPair, label: str, shade: str, valid: bool) -> str {
     let ok = valid && active_cycle(w)
     let cost = w.current.cost_x10000
     let eff_cap = w.current.eff_cap_wk_x10000
-    let body = metered(label, cost, eff_cap, shade, ok)
+    let priced = w.current.calls == 0 || w.current.priced.tokens > 0
+    let body = metered(label, cost, eff_cap, w.current.quota_pct_x10, shade, ok && priced)
     if ok {
-        let prev = shown(fmt_money_ui(w.prior_matched.cost_x10000), w.prior_matched.start_label != "")
+        let prior = w.prior_matched
+        let known = prior.start_label != "" && (prior.calls == 0 || prior.priced.tokens > 0)
+        let prev = shown(fmt_money_ui(prior.cost_x10000), known)
+        if known && prior.eff_cap_wk_x10000 > 0 { prev.push(" · ${fmt_pct_x10(prior.quota_pct_x10)}") }
         body.push("<div class='row space'><span class='chip'>${fmt_hours_human(w.matched_hours)} in</span><small>Prior · same time <b>${prev}</b></small></div>")
     }
     body
@@ -49,10 +52,11 @@ fn history_strip(w: MeterWeekPair, name: str, shade: str) -> str {
         let c = w.completed[i]
         let c_cap = c.eff_cap_wk_x10000
         let pct = c.quota_pct_x10
+        let cost_s = shown(fmt_money_ui(c.cost_x10000), c.calls == 0 || c.priced.tokens > 0)
         let cap_s = shown(fmt_money_ui(c_cap), c_cap > 0)
         let pct_s = shown(fmt_pct_x10(pct), c_cap > 0)
         let span = "${short_stamp(c.start_label)} – ${short_stamp(c.end_label)}"
-        html.push(bar(span, "${fmt_money_ui(c.cost_x10000)} / ${cap_s} · ${pct_s}", pct, shade))
+        html.push(bar(span, "${cost_s} / ${cap_s} · ${pct_s}", pct, shade))
         if c.account_pct_x10 is .Some(actual) {
             html.push(bar("Account", fmt_pct_x10(actual), actual, "teal"))
         }
@@ -71,13 +75,15 @@ fn usage(ins: CodexInsightsBundle, history: HistorySummary) -> str {
 
     let label = if g.anchored { "Codex" } else { "Codex · rolling" }
     let cap_5h = g.live_5h_cap_x10000
-    let burst = metered(label, g.live_5h_x10000, cap_5h, "violet", valid)
+    let burst = metered(label, g.live_5h_x10000, cap_5h, g.live_5h_quota_x10, "violet", valid && (ins.live_5h_tokens == 0 || ins.live_5h_priced.tokens > 0))
     burst.push("<div class='two space'>${stat(fmt_money_ui(history.usd_5h_p50_x10000), "Typical · last 5h")}${stat(fmt_money_ui(history.usd_5h_peak_x10000), "Peak · last 5h")}</div>")
     html.push(card(Card { title: "Speed breaker", icon: "bolt", badge: "5h" }, burst))
 
-    let month = metered("Codex", g.month_mtd_x10000, g.month_cap_x10000, "violet", true)
+    let month_known = ins.month_mtd.calls == 0 || ins.month_mtd.priced.tokens > 0 || g.month_mtd_x10000 > 0
+    let month_pct = pct_x10_ratio(g.month_mtd_x10000, g.month_cap_x10000)
+    let month = metered("Codex", g.month_mtd_x10000, g.month_cap_x10000, month_pct, "violet", month_known)
     let pace = rounded_mean(ins.month_mtd.cost_x10000 * days_in_month(ins.coverage_day), ins.month_mtd.days)
-    month.push("<div class='row space'><span class='chip'>Mo · pace</span><b>${fmt_money_ui(pace)} Est.</b></div>")
+    month.push("<div class='row space'><span class='chip'>Mo · pace</span><b>${shown(fmt_money_ui(pace), month_known)} Est.</b></div>")
     html.push(card(Card { title: "Month to date", icon: "time", badge: "Mo · Est." }, month))
 
     let life = ins.lifetime
@@ -128,4 +134,21 @@ fn usage(ins: CodexInsightsBundle, history: HistorySummary) -> str {
     watch.push("</div>")
     html.push(card(Card { title: "Cap watch", icon: "Behaviour", badge: "Wk · 5h" }, watch))
     html
+}
+
+test "weekly tile uses direct model quota and hides fully unpriced spend" {
+    let w = empty_codex_insights("2026-12-28", "plus").meter_weeks
+    w.current.start_label = "Dec 28"
+    w.current.calls = 1
+    w.current.cost_x10000 = 0
+    let missing = cycle_tile(w, "Codex", "violet", true)
+    assert missing.contains("— used")
+    w.current.priced = TokenMix { tokens: 500, micro: 1499 }
+    w.current.eff_cap_wk_x10000 = 10000
+    w.current.quota_pct_x10 = 1
+    w.current.cost_x10000 = 15
+    w.prior_matched = w.current.clone()
+    w.prior_matched.quota_pct_x10 = 3
+    let html = cycle_tile(w, "Codex", "violet", true)
+    assert html.contains("0.1%") && html.contains(" · 0.3%")
 }

@@ -4,44 +4,57 @@ namespace codex_usage
 
 struct TaskAccum {
     cost_micro: u64
-    failed: bool
     day: str
 }
 
-fn build_task_insights(calls: [CodexCallSample], turns: [CodexTurnTiming], active_days: u64) -> TaskInsights {
+fn build_task_insights(scan: CodexScanData, active_days: u64) -> TaskInsights {
+    let calls = scan.calls.view_of()
+    let turns = scan.turns.view_of()
+    let resolved = std.Set.new<u64>()
     let failed_turns = std.Set.new<u64>()
     let ti: u64 = 0
     while ti < turns.len() {
         let t = turns[ti]
+        if t.turn_number > 0 { resolved.insert(t.turn_number) }
         if t.turn_number > 0 && (t.aborted || t.has_error) {
             failed_turns.insert(t.turn_number)
         }
         ti = ti + 1
     }
     let tasks = Map.new<u64, TaskAccum>()
+    let resolved_calls: u64 = 0
+    let failed_calls: u64 = 0
     let ci: u64 = 0
     while ci < calls.len() {
         let c = calls[ci]
+        // Calls follow their own turn outcome. Tasks follow the root turn.
+        if ci < scan.links.len() {
+            let turn = scan.links[ci].turn_number
+            if resolved.contains(turn) {
+                resolved_calls = resolved_calls + 1
+                if failed_turns.contains(turn) { failed_calls = failed_calls + 1 }
+            }
+        }
         if c.task_id > 0 {
             let acc = tasks.remove(c.task_id) ?? TaskAccum {
                 cost_micro: 0,
-                failed: false,
                 day: c.day_local.clone(),
             }
             acc.cost_micro = acc.cost_micro + c.cost_micro
-            if failed_turns.contains(c.task_id) { acc.failed = true }
             tasks.insert(c.task_id, acc)
         }
         ci = ci + 1
     }
 
+    let resolved_tasks: u64 = 0
     let failed_tasks: u64 = 0
     let max_cost: u64 = 0
     let max_cost_day = ""
     for tid in tasks.keys_view() {
         if tasks.get_view(tid) is .Some(a) {
             let cost = micro_to_x10000(a.cost_micro)
-            if a.failed { failed_tasks = failed_tasks + 1 }
+            if resolved.contains(tid) { resolved_tasks = resolved_tasks + 1 }
+            if failed_turns.contains(tid) { failed_tasks = failed_tasks + 1 }
             if cost > max_cost {
                 max_cost = cost
                 max_cost_day = a.day.clone()
@@ -54,7 +67,7 @@ fn build_task_insights(calls: [CodexCallSample], turns: [CodexTurnTiming], activ
         tasks_per_active_day_x10: if active_days > 0 { (task_count * 10 + active_days / 2) / active_days } else { 0 },
         cost_max_x10000: max_cost,
         cost_max_day: max_cost_day,
-        failed_tasks: failed_tasks,
+        resolved_tasks, failed_tasks, resolved_calls, failed_calls,
     }
 }
 
@@ -93,7 +106,8 @@ fn build_anomaly_days(drows: [DailyRow]) -> Vec<DayHeatCell> {
 fn empty_task_insights() -> TaskInsights {
     TaskInsights {
         tasks: 0, tasks_per_active_day_x10: 0,
-        cost_max_x10000: 0, cost_max_day: "", failed_tasks: 0,
+        cost_max_x10000: 0, cost_max_day: "", resolved_tasks: 0, failed_tasks: 0,
+        resolved_calls: 0, failed_calls: 0,
     }
 }
 

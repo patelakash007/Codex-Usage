@@ -60,9 +60,9 @@ fn build_tool_categories(tools: [CodexToolSample]) -> (Vec<ToolCatStat>, u64) {
 
 test "tool categories sort by count and keep failure rates" {
     let tools = Vec.new<CodexToolSample>()
-    tools.push(CodexToolSample { ts_sec: 1, day_local: "2026-12-28", turn_number: 1, variant_label: "m · high", category: "Terminal", duration_ms: 10, has_duration: true, failed: false })
-    tools.push(CodexToolSample { ts_sec: 2, day_local: "2026-12-28", turn_number: 1, variant_label: "m · high", category: "Terminal", duration_ms: 20, has_duration: true, failed: true })
-    tools.push(CodexToolSample { ts_sec: 3, day_local: "2026-12-28", turn_number: 1, variant_label: "m · high", category: "Read or search", duration_ms: 5, has_duration: true, failed: false })
+    tools.push(CodexToolSample { ts_sec: 1, day_local: "2026-12-28", task_id: 1, variant_label: "m · high", category: "Terminal", duration_ms: 10, has_duration: true, failed: false })
+    tools.push(CodexToolSample { ts_sec: 2, day_local: "2026-12-28", task_id: 1, variant_label: "m · high", category: "Terminal", duration_ms: 20, has_duration: true, failed: true })
+    tools.push(CodexToolSample { ts_sec: 3, day_local: "2026-12-28", task_id: 1, variant_label: "m · high", category: "Read or search", duration_ms: 5, has_duration: true, failed: false })
     let (cats, fails) = build_tool_categories(tools.view_of())
     assert cats.len() == 2 && fails == 1
     assert cats[0].category == "Terminal" && cats[0].count == 2 && cats[0].fail_x10 == 500

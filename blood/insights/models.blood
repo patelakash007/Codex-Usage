@@ -44,8 +44,8 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
     let ti: u64 = 0
     while ti < tools.len() {
         let t = tools[ti]
-        if t.turn_number > 0 {
-            task_tools.insert(t.turn_number, (task_tools.lookup(t.turn_number) ?? 0) + 1)
+        if t.task_id > 0 {
+            task_tools.insert(t.task_id, (task_tools.lookup(t.task_id) ?? 0) + 1)
         }
         ti = ti + 1
     }
@@ -209,7 +209,7 @@ test "model stats exclude mixed tasks and read speed from messages" {
         rate_fresh_x10000: 20000, rate_cache_x10000: 1000, complete: true, user_linked: true,
     })
     let tools = Vec.new<CodexToolSample>()
-    tools.push(CodexToolSample { ts_sec: 11, day_local: "2026-12-28", turn_number: 1, variant_label: "m · high", category: "Terminal", duration_ms: 10, has_duration: true, failed: false })
+    tools.push(CodexToolSample { ts_sec: 11, day_local: "2026-12-28", task_id: 1, variant_label: "m · high", category: "Terminal", duration_ms: 10, has_duration: true, failed: false })
     let messages = Vec.new<CodexMessageSpeed>()
     messages.push(CodexMessageSpeed { ts_sec: 11, day_local: "2026-12-28", hour_local: 12, variant_label: "m · high", turn_number: 1, content_tokens: 300, gen_ms: 2000, input_tokens: 10000 })
     let turns = Vec.new<CodexTurnTiming>()

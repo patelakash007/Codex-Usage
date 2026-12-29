@@ -164,7 +164,7 @@ pub struct CodexTurnTiming {
 pub struct CodexToolSample {
     pub ts_sec: u64
     pub day_local: str
-    pub turn_number: u64
+    pub task_id: u64
     pub variant_label: str
     pub category: str
     pub duration_ms: u64

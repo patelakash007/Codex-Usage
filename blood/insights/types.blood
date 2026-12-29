@@ -102,12 +102,15 @@ pub struct MeterWeekPair {
 }
 
 pub struct BehaviorChangeRow {
+    pub prior_priced: bool
+    pub recent_priced: bool
     pub prior_cost: u64
     pub recent_cost: u64
     pub model_name: str
     pub prior_calls: u64
     pub recent_calls: u64
     pub matched_pct: u64
+    pub speed_shift: bool
     pub matched_speed: bool
     pub matched_think: bool
     pub matched_ttft: bool
@@ -115,12 +118,10 @@ pub struct BehaviorChangeRow {
     pub think_prior: u64
     pub think_recent: u64
     pub adj_think_delta_x10: u64
-    pub adj_think_neg: bool
     pub think_from_zero: bool
     pub ttft_prior: u64
     pub ttft_recent: u64
     pub adj_ttft_delta_x10: u64
-    pub adj_ttft_neg: bool
     pub raw_out_prior: u64
     pub raw_out_recent: u64
     pub prompt_prior: u64
@@ -169,6 +170,7 @@ pub struct PoolCapacity {
     pub cap_5h_p50_x10000: u64
     pub cap_wk_p50_x10000: u64
     pub exhaustions: u64
+    pub live_5h_quota_x10: u64
     pub live_5h_x10000: u64
     pub live_5h_cap_x10000: u64
     pub anchored: bool
@@ -182,7 +184,10 @@ pub struct TaskInsights {
     pub tasks_per_active_day_x10: u64
     pub cost_max_x10000: u64
     pub cost_max_day: str
+    pub resolved_tasks: u64
     pub failed_tasks: u64
+    pub resolved_calls: u64
+    pub failed_calls: u64
 }
 
 pub struct SessionStats {
@@ -230,7 +235,6 @@ pub struct CodexInsightsBundle {
     pub prompt_over_200k: u64
     pub overall_tps_p50_x10: u64
     pub compactions: u64
-    pub failed_calls: u64
     pub total_tools: u64
     pub total_tool_failures: u64
     pub cap: PoolCapacity

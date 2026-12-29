@@ -63,10 +63,10 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
             cap_5h_x10000: 54000, cap_wk_x10000: 190000, cap_samples: 4 },
     ]
     let behavior: Vec<BehaviorChangeRow> = [
-        BehaviorChangeRow { prior_cost: 1000, recent_cost: 2000, model_name: "gpt-6.3-astra (high)",
+        BehaviorChangeRow { prior_priced: true, recent_priced: true, speed_shift: false, prior_cost: 1000, recent_cost: 2000, model_name: "gpt-6.3-astra (high)",
             prior_calls: 100, recent_calls: 120, matched_pct: 80, matched_speed: true, matched_think: true, matched_ttft: true, traffic_only: false,
-            think_prior: 300, think_recent: 360, adj_think_delta_x10: 200, adj_think_neg: false, think_from_zero: false,
-            ttft_prior: 1300, ttft_recent: 1200, adj_ttft_delta_x10: 80, adj_ttft_neg: true,
+            think_prior: 300, think_recent: 360, adj_think_delta_x10: 200, think_from_zero: false,
+            ttft_prior: 1300, ttft_recent: 1200, adj_ttft_delta_x10: 80,
             raw_out_prior: 500, raw_out_recent: 550, prompt_prior: 50000, prompt_recent: 65000,
             wall_prior_ms: 3200, wall_recent_ms: 3000, cache_prior_x10: 940, cache_recent_x10: 950,
             tps_prior_x10: 640, tps_recent_x10: 660, verdict: "Observed shift" },
@@ -100,7 +100,7 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
     ins.total_tools = 0
     ins.total_tool_failures = 0
     ins.cap = PoolCapacity { intervals: 10, cap_5h_p50_x10000: 300000, cap_wk_p50_x10000: 1200000,
-        exhaustions: 0, live_5h_x10000: 100000, live_5h_cap_x10000: 300000,
+        exhaustions: 0, live_5h_quota_x10: 333, live_5h_x10000: 100000, live_5h_cap_x10000: 300000,
         anchored: true, month_mtd_x10000: 900000, month_cap_x10000: 5142857, life_eff_wk_cap_x10000: 1200000 }
     ins.anchor_weeks = aw
     ins.hour_12_calls = [10, 20, 5, 2, 1, 2, 3, 4, 8, 12, 15, 18]
@@ -110,11 +110,11 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
     ins.anomaly_days = []
 
     let sample = ins.all_variant_models[0].clone()
-    assert weekly_fit(sample, 400) == "✓ YES"
-    assert weekly_fit(sample, 501) == "✕ NO"
+    assert weekly_fit(sample, 400, 7) == "✓ YES"
+    assert weekly_fit(sample, 501, 7) == "✕ NO"
     let mut_m = sample.clone()
     mut_m.tasks = 2
-    assert weekly_fit(mut_m, 400) == "Est."
+    assert weekly_fit(mut_m, 400, 7) == "Est."
 
     ins.unpriced = 7
     let html = render_codex_dashboard(s, ins)
