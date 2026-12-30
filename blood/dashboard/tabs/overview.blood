@@ -53,8 +53,24 @@ fn overview(ins: CodexInsightsBundle) -> str {
     let share7 = pct_x10_ratio(ins.recent_7d.total_tokens, life.total_tokens)
     summary.push(tile("OpenAI", plan_lbl, "${fmt_pct_x10(share7)} · 7d tokens"))
     summary.push("</div>")
-    let cost_share = pct_x10_ratio(ins.recent_7d.cost_x10000, life.cost_x10000)
-    summary.push(bar("7d · ${fmt_money_ui(ins.recent_7d.cost_x10000)}", "${fmt_pct_x10(cost_share)} of All", cost_share, "teal"))
+    let has_7d_price = ins.recent_7d.calls == 0 || ins.recent_7d.cost_x10000 > 0 || ins.recent_7d.priced.tokens > 0
+    let cost_share = if has_7d_price && has_price { pct_x10_ratio(ins.recent_7d.cost_x10000, life.cost_x10000) } else { 0 }
+    let cost_7d_lbl = shown(fmt_money_ui(ins.recent_7d.cost_x10000), has_7d_price)
+    let share_7d_lbl = shown("${fmt_pct_x10(cost_share)} of All", has_7d_price && has_price)
+    summary.push(bar("7d · ${cost_7d_lbl}", share_7d_lbl, cost_share, "teal"))
     html.push(card(Card { title: "At a glance", icon: "spark", badge: "All" }, summary))
     html
+}
+
+test "overview hides unpriced 7d cost instead of showing $0.00" {
+    let ins = empty_codex_insights("2026-12-30", "Plus")
+    ins.has_scan = true
+    ins.lifetime.calls = 10
+    ins.lifetime.cost_x10000 = 500000
+    ins.recent_7d.calls = 4
+    ins.recent_7d.cost_x10000 = 0
+    ins.recent_7d.priced = TokenMix { tokens: 0, micro: 0 }
+    let html = overview(ins)
+    assert html.contains("7d · —")
+    assert !html.contains("7d · $0.00")
 }
