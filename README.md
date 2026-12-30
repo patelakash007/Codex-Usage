@@ -1,6 +1,6 @@
 # Codex-usage
 
-A fast, privacy-first **Codex CLI (`codex`)** usage tracker and zero-JavaScript mobile dashboard built in **Native Blood** (`v1.0.0`) for **Android Termux**, published directly to **GitHub Pages**.
+A fast, privacy-first **Codex CLI (`codex`)** usage tracker and zero-JavaScript mobile dashboard built in **Native Blood** for **Android Termux**, published directly to **GitHub Pages**.
 
 Live dashboard: **https://patelakash007.github.io/Codex-Usage/**
 
@@ -94,7 +94,7 @@ See [DATA_SOURCES.md](DATA_SOURCES.md) for the full source-by-source privacy bre
 
 ## Repository Layout
 
-Native Blood (`v1.0.0`): **10 batches**, **50 source files**, compiled into one `android-arm64` binary.
+Native Blood: **10 batches**, **50 source files**, compiled into one `android-arm64` binary.
 
 ```text
 codex-publish                 Single publish command (stages & pushes only public files)
@@ -103,7 +103,7 @@ DESIGN.md                     Five-tab mobile dashboard blueprint
 DATA_SOURCES.md               Plain-language guide to data sources & privacy
 rates.json                    Public API list prices (standard + 272k long-input tiers)
 blood/
-  package.blood               Blood manifest (v1.0.0, 10 batches)
+  package.blood               Blood manifest (10 batches)
   core/         (4 files)     Exact integer math, formatters, IST time & JSON text helpers
   csv/          (2 files)     Single RFC-4180 CSV reader & header-name table parsers
   privacy/      (4 files)     Column allowlists, term blocker & fail-closed sanitizers

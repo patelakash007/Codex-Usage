@@ -130,7 +130,10 @@ name="private-report"
 Manual bill period
 Bearer 
 sk-proj-
+sk-ant-
 ghp_
+gho_
+github_pat_
 thread_id
 turn_id
 conversation_id
@@ -141,11 +144,17 @@ private-note
 private_user_text
 private_tool_arguments
 EOF
+  exact_terms_file="$TMP_DIR/blocked_exact_terms.txt"
+  cat <<'EOF' > "$exact_terms_file"
+AIza
+AKIA
+EOF
   for rel in index.html examples/history.csv examples/daily_history.csv examples/plan_history.csv examples/FINDINGS.md; do
     if ! materialize_path "$rel" 0; then
       fail "Public file missing for privacy scan: $rel"; priv_ok=0; continue
     fi
     if grep -i -F -n -f "$terms_file" "$MATERIALIZED_PATH" >/dev/null 2>&1 \
+      || grep -F -n -f "$exact_terms_file" "$MATERIALIZED_PATH" >/dev/null 2>&1 \
       || grep -i -E -n '(^|[^[:alnum:]_])rs\.' "$MATERIALIZED_PATH" >/dev/null 2>&1; then
       fail "Blocked private term found in public file: $rel"
       priv_ok=0
@@ -154,7 +163,7 @@ EOF
   for rel in index.html examples/FINDINGS.md; do
     if materialize_path "$rel" 0; then
       for phrase in 'Five-hour used' 'Weekly used' 'Quota left' 'Cache saved' 'vs 0%' 'Compactions' 'Before cache'; do
-        if grep -qF "$phrase" "$MATERIALIZED_PATH"; then
+        if grep -iqF "$phrase" "$MATERIALIZED_PATH"; then
           fail "Banned public phrase '$phrase' found in $rel"
           priv_ok=0
         fi
@@ -164,36 +173,108 @@ EOF
   if [ "$priv_ok" -eq 1 ]; then pass "Public files free of blocked private/payment terms"; fi
 }
 
-# Check the actual exported header against Blood's allowlist, including
-# on CI hosts without a compiler. Fresh installs can omit optional fields.
+# Check exported CSV headers against Blood's allowlist AND validate quote-aware
+# row structure (no empty/whitespace rows, unclosed quotes, or column-count drift).
 check_public_headers() {
   if ! materialize_path blood/privacy/allowlist.blood 0; then
     fail "Missing public CSV allowlists"
     return
   fi
   allow_file="$MATERIALIZED_PATH"
+  csv_ok=1
   for kind in history daily plan; do
     case "$kind" in
       history) rel=examples/history.csv ;;
       daily) rel=examples/daily_history.csv ;;
       plan) rel=examples/plan_history.csv ;;
     esac
-    if ! materialize_path "$rel" 0; then fail "Missing $rel"; continue; fi
-    if ! awk -v kind="$kind" '
+    if ! materialize_path "$rel" 0; then fail "Missing $rel"; csv_ok=0; continue; fi
+    if [ ! -s "$MATERIALIZED_PATH" ]; then fail "CSV file is empty: $rel"; csv_ok=0; continue; fi
+    if ! awk -v kind="$kind" -v fname="$rel" '
+      function count_csv_cols(line,   i, n, c, next_c, in_quote, cols) {
+        in_quote = 0
+        cols = 1
+        n = length(line)
+        for (i = 1; i <= n; i++) {
+          c = substr(line, i, 1)
+          if (in_quote) {
+            if (c == "\"") {
+              next_c = substr(line, i + 1, 1)
+              if (next_c == "\"") {
+                i++
+              } else {
+                in_quote = 0
+              }
+            }
+          } else {
+            if (c == "\"") {
+              in_quote = 1
+            } else if (c == ",") {
+              cols++
+            }
+          }
+        }
+        if (in_quote) return -1
+        return cols
+      }
       NR==FNR {
         if ($2 == kind "_allowlist()") active=1
         if ($1 == "}") active=0
         if (active && $1 ~ /^cols[.]push/) { split($1, part, /"/); allowed[part[2]]=1 }
         next
       }
-      FNR==1 {
-        sub(/\r$/, "")
-        n=split($0, header, ",")
-        for (i=1; i<=n; i++) if (!(header[i] in allowed) || seen[header[i]]++) exit 1
+      {
+        line = $0
+        sub(/\r$/, "", line)
+        if (line ~ /^[ \t]*$/) {
+          printf "%s:%d: whitespace-only row\n", fname, FNR > "/dev/stderr"
+          bad = 1
+          next
+        }
       }
-      END { if (!n) exit 1 }
-    ' "$allow_file" "$MATERIALIZED_PATH"; then fail "Unexpected public schema in $rel"; fi
+      FNR==1 {
+        expected_cols = count_csv_cols(line)
+        if (expected_cols < 1) {
+          printf "%s:1: unclosed quote in header\n", fname > "/dev/stderr"
+          bad = 1
+          next
+        }
+        n = split(line, header, ",")
+        if (n != expected_cols) {
+          printf "%s:1: unexpected quoted header\n", fname > "/dev/stderr"
+          bad = 1
+        }
+        for (i = 1; i <= n; i++) {
+          if (!(header[i] in allowed) || seen[header[i]]++) {
+            printf "%s:1: disallowed or duplicate column %s\n", fname, header[i] > "/dev/stderr"
+            bad = 1
+          }
+        }
+        next
+      }
+      {
+        cols = count_csv_cols(line)
+        if (cols < 0) {
+          printf "%s:%d: unclosed quote in CSV row\n", fname, FNR > "/dev/stderr"
+          bad = 1
+        } else if (cols != expected_cols) {
+          printf "%s:%d: expected %d columns, got %d\n", fname, FNR, expected_cols, cols > "/dev/stderr"
+          bad = 1
+        }
+      }
+      END {
+        if (FNR < 2) {
+          printf "%s: expected header plus at least one data row\n", fname > "/dev/stderr"
+          bad = 1
+        }
+        if (bad) exit 1
+      }
+    ' "$allow_file" "$MATERIALIZED_PATH"; then
+      fail "Public CSV schema or row validation failed: $rel"
+      csv_ok=0
+    fi
   done
+  if [ "$csv_ok" -eq 1 ]; then pass "Public CSV schemas and row integrity verified"; fi
 }
 
 check_html_dashboard() {
@@ -203,7 +284,7 @@ check_html_dashboard() {
   fi
   html_ok=1
   for bad in '<script' '<table' '<details' 'Quota left' 'Cache saved' 'vs 0%' 'Compactions' 'Before cache'; do
-    if grep -qF "$bad" "$MATERIALIZED_PATH"; then
+    if grep -iqF "$bad" "$MATERIALIZED_PATH"; then
       fail "index.html contains banned token: $bad"
       html_ok=0
     fi

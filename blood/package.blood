@@ -1,6 +1,5 @@
 Package {
     name: "codex_usage"
-    version: "1.0.0"
     entry: "codex_usage.main"
     batches: [
         Batch { name: "core",      marks: [.Early], include: ["core"] }

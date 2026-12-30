@@ -50,7 +50,7 @@ Never port assumptions blindly from `Agy-usage`. OpenAI Codex behaves differentl
 
 ---
 
-## Architecture (`v1.0.0`, Native Blood)
+## Architecture (Native Blood)
 
 `blood/` contains `package.blood` plus **50 source files across 10 batches**:
 
@@ -109,7 +109,7 @@ Never port assumptions blindly from `Agy-usage`. OpenAI Codex behaves differentl
 10. **Header-name CSV reader & single privacy boundary:** Keep all table CSV parsing in `blood/csv/` looking up columns **by header name** (never hardcoded indices, so recovery from `examples/history.csv` or fresh installs never scramble columns) and all public export filtering in `blood/privacy/` (fail-closed on malformed quotes, disallowed columns, or blocked terms).
 11. **Blood ownership & lint hygiene:** Mark small value-only structs `@derive(Copy)` (≤ 64 bytes). Keep `blood lint` at **`ok: 0 lint findings`** and `blood lint --dead --entry codex_usage.main` at **`0 dead`**.
 12. **Privacy & git safety:** Never read or publish prompts, replies, tool arguments, raw IDs, emails, auth tokens, payment amounts, or `FINDINGS.md` lines below `<!-- end automatic summary -->`. Never commit `blood/codex_usage`, `*.o`, `.blood/`, `archive/`, or local CSV/private files.
-13. **Termux & release hygiene:** Use `command -v clang` (not `which clang`). Never overwrite `~/.local/bin/codex`. Use `lock_path("${root}/refresh")` (produces `.refresh.lock`, not `..refresh.lock.lock`). Whenever moving a release tag (`git tag -f v1.0.0 && git push -f origin v1.0.0`), also update the GitHub Release target with `gh release edit v1.0.0 --target "$(git rev-parse HEAD)"`.
+13. **Termux & repo hygiene:** Use `command -v clang` (not `which clang`). Never overwrite `~/.local/bin/codex`. Use `lock_path("${root}/refresh")` (produces `.refresh.lock`, not `..refresh.lock.lock`). Keep this personal dashboard repo free of version strings, Git tags, and GitHub Releases (`main` is the single live branch for GitHub Pages).
 14. **Real bugs only — no over-engineering:** Focus reviews and fixes on actual working behavior, fixed-point math, calculation accuracy, live data logic, and privacy/data-loss safety. Ignore 1-in-a-million theoretical edge cases and cosmetic churn. If nothing real is broken, say **"No real bugs found"** plainly—never invent issues just to look thorough.
 15. **Never lose CSVs (safe recovery):** Never wipe, truncate, or drop rows from `history.csv`, `daily_history.csv`, `cap_history.csv`, `plan_history.csv`, `plan_breakdown.csv`, `account_daily.csv`, or private `FINDINGS.md` notes; always back up before any manual repair. If local data is missing or corrupted, reconstruct it safely from GitHub `examples/*.csv` plus read-only scanning of `~/.codex/sessions`, `~/.codex/archived_sessions`, and `~/.codex/state_5.sqlite` (metadata only—never prompts/replies), preserving higher historical totals. *(Note: private `FINDINGS.md` notes and local-only breakdowns cannot be recovered from GitHub.)*
 16. **Verify against live data & real screens:** Unit tests alone are never enough for analytics or UI changes—cross-check key output numbers (per-model caps, model-weighted cycles vs. `plan_history.csv`, verdicts, streaks, spikes) against live local data and inspect mobile screenshots (`390px`, light & dark) in Blood Browser after UI edits.
@@ -134,4 +134,4 @@ cd ..
 ./scripts/check.sh   # shell, forbidden files, privacy terms, zero-JS HTML, Blood checks
 ```
 
-CI (`.github/workflows/ci.yml`) runs `./scripts/check.sh` on every push to `main` and every pull request. Local pre-commit checks can be enabled with `git config core.hooksPath .githooks`.
+CI (`.github/workflows/ci.yml`) installs the verified Blood compiler and runs `./scripts/check.sh` on every push to `main` and every pull request. Local pre-commit checks can be enabled with `git config core.hooksPath .githooks`.
