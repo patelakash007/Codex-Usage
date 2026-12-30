@@ -1,6 +1,7 @@
 # Keep local reports, raw data, and compiled binaries out of Git.
 /*
 !/.gitignore
+!/.gitattributes
 !/.githooks/
 !/.github/
 !/AGENTS.md
