@@ -3,7 +3,7 @@ namespace codex_usage
 // Single entry point for `codex-publish`.
 // Usage: codex_usage <repo_root> <stage_dir>
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let args = std.os.args()
     let root = if args.len() >= 1 { args[0] } else { "." }
     let stage = if args.len() >= 2 { args[1] } else { root }
@@ -13,31 +13,26 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
 
     let log_root = default_logs()
     if log_root == "" {
-        fail_with("Codex session directory is unavailable.")
-        return
+        return fail_with("Codex session directory is unavailable.")
     }
 
     // Pre-validate the private-notes marker before writing any local CSV.
     let notes = read_text("${root}/FINDINGS.md")
     if notes.is_none() && std.sys.Fs.exists("${root}/FINDINGS.md")? {
-        fail_with("Cannot read FINDINGS.md. Existing files are preserved.")
-        return
+        return fail_with("Cannot read FINDINGS.md. Existing files are preserved.")
     }
     let existing_findings = notes ?? ""
     if existing_findings.len() > 0 && !existing_findings.contains("<!-- end automatic summary -->") {
-        fail_with("FINDINGS.md is missing '<!-- end automatic summary -->'; refusing to overwrite to protect private notes.")
-        return
+        return fail_with("FINDINGS.md is missing '<!-- end automatic summary -->'; refusing to overwrite to protect private notes.")
     }
 
     let rates_opt: Option<Vec<u8>> = try std.sys.Fs.read("${root}/rates.json")
     let .Some(rates_bytes) = rates_opt else {
-        fail_with("Missing rates.json at ${root}/rates.json.")
-        return
+        return fail_with("Missing rates.json at ${root}/rates.json.")
     }
     let book = parse_rate_book(rates_bytes.view_of())
     if (try std.json.Doc.parse_bytes(rates_bytes.view_of())).is_err() || book.entries.len() == 0 {
-        fail_with("Invalid or empty rates.json. Existing files are preserved.")
-        return
+        return fail_with("Invalid or empty rates.json. Existing files are preserved.")
     }
     let rate = digest_prefix(rates_bytes.view_of(), 6)
 
@@ -45,16 +40,14 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     let days_data = read_history("${root}/daily_history.csv")
     let caps_data = read_history("${root}/cap_history.csv")
     if !has_columns(history, ["timestamp", "calls", "total", "cost"]) || !days_data.valid || !caps_data.valid {
-        fail_with("A saved CSV could not be read safely. Existing files are preserved.")
-        return
+        return fail_with("A saved CSV could not be read safely. Existing files are preserved.")
     }
 
     let hrows = parse_history_table(std.bytes.of_str(history_text(history)).view_of())
     let drows = parse_daily_table(std.bytes.of_str(history_text(days_data)).view_of())
     let crows = parse_cap_table(std.bytes.of_str(history_text(caps_data)).view_of())
     if !valid_daily_source(days_data, drows.view_of()) || !valid_cap_source(caps_data, crows.view_of()) {
-        fail_with("Invalid daily or cap history. Existing files are preserved.")
-        return
+        return fail_with("Invalid daily or cap history. Existing files are preserved.")
     }
 
     // Read-only rollout scan, link, index cross-check, and exact pricing.
@@ -63,8 +56,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     link_requests(mut scan)
     compare_index(log_root, mut scan)
     if scan.calls.len() == 0 {
-        fail_with("No readable local Codex usage found. Existing reports are preserved.")
-        return
+        return fail_with("No readable local Codex usage found. Existing reports are preserved.")
     }
     price_scan(mut scan, book)
     let quality = scan_quality_ok(scan)
@@ -84,8 +76,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     if !has_columns(plan_data.periods, ["window", "start_utc", "end_utc", "as_of_utc"])
         || !has_columns(plan_data.details, ["window", "start_utc", "end_utc", "as_of_utc", "dimension", "category", "points"])
         || !has_columns(plan_data.daily, ["day_utc", "tokens"]) {
-        fail_with("Invalid account history. Existing files are preserved.")
-        return
+        return fail_with("Invalid account history. Existing files are preserved.")
     }
     let plan_name = if meter.plan != "" { meter.plan.clone() } else { "unknown" }
     let version = cli_version()
@@ -95,8 +86,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     let today_str = if stamp.len() >= 10 { stamp[0..10].clone() } else { local_stamp(now_wall, "%Y-%m-%d") }
 
     if (try std.time.parse_date(today_str)).is_err() {
-        fail_with("Invalid reporting date. Existing files are preserved.")
-        return
+        return fail_with("Invalid reporting date. Existing files are preserved.")
     }
     let summary = summarize_samples(scan.calls.view_of())
     let local_5h = window_summary(scan.calls.view_of(), now_sec, 18000)
@@ -128,8 +118,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     let daily_final_text = if quality || days_data.rows.len() == 0 { merged_daily.clone() } else { history_text(days_data) }
     let final_drows = parse_daily_table(std.bytes.of_str(daily_final_text).view_of())
     if quality && (final_drows.len() == 0 || final_drows.len() < drows.len()) {
-        fail_with("Daily merge lost dates. Existing files are preserved.")
-        return
+        return fail_with("Daily merge lost dates. Existing files are preserved.")
     }
     let bridge = compute_weekly_bridge(final_drows.view_of())
 
@@ -159,8 +148,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
         quality: quality,
     })
     if !findings_res.ok {
-        fail_with(findings_res.error)
-        return
+        return fail_with(findings_res.error)
     }
 
     let page = render_codex_dashboard(hsummary, bundle)
@@ -168,13 +156,11 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     // Strict public export into <stage_dir>.
     let h_out = sanitize_public_csv_strict("history", history_out_text)
     if !h_out.ok {
-        fail_with("Privacy check failed on history.csv (${h_out.error_code}): ${h_out.error_message}")
-        return
+        return fail_with("Privacy check failed on history.csv (${h_out.error_code}): ${h_out.error_message}")
     }
     let d_out = sanitize_public_csv_strict("daily", daily_final_text)
     if !d_out.ok {
-        fail_with("Privacy check failed on daily_history.csv (${d_out.error_code}): ${d_out.error_message}")
-        return
+        return fail_with("Privacy check failed on daily_history.csv (${d_out.error_code}): ${d_out.error_message}")
     }
     let plan_export_text = if plan_data.periods.header.len() == 0 {
         "window,plan,start,end,as_of,start_utc,end_utc,as_of_utc,status,used_pct,accounting_complete\n"
@@ -183,18 +169,15 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     }
     let p_out = sanitize_public_csv_strict("plan", plan_export_text)
     if !p_out.ok {
-        fail_with("Privacy check failed on plan_history.csv (${p_out.error_code}): ${p_out.error_message}")
-        return
+        return fail_with("Privacy check failed on plan_history.csv (${p_out.error_code}): ${p_out.error_message}")
     }
     let f_out = sanitize_public_findings_strict(findings_res.content)
     if !f_out.ok {
-        fail_with("Privacy check failed on FINDINGS.md (${f_out.error_code}): ${f_out.error_message}")
-        return
+        return fail_with("Privacy check failed on FINDINGS.md (${f_out.error_code}): ${f_out.error_message}")
     }
 
     if is_blocked_public_span(page, 0, page.len()) || h_out.dropped_rows + d_out.dropped_rows + p_out.dropped_rows > 0 {
-        fail_with("Privacy check rejected the dashboard or CSV rows. Existing files are preserved.")
-        return
+        return fail_with("Privacy check rejected the dashboard or CSV rows. Existing files are preserved.")
     }
 
     // Only persist after the candidate snapshot and public outputs validate.
@@ -233,4 +216,5 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, s
     std.sys.Stdio.write_out("  Cache   : ${cache_line}\n")?
     std.sys.Stdio.write_out("  7d trend: ${fmt_dollars_x10000(bridge.prior_cost_x10000)} -> ${fmt_dollars_x10000(bridge.recent_cost_x10000)} (${bsign}${fmt_dollars_x10000(bridge.delta_cost_abs_x10000)})\n")?
     std.sys.Stdio.write_out("  Built   : index.html (${page.len()} bytes)\n")?
+    0
 }

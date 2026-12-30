@@ -281,10 +281,10 @@ fn json_extract_percent_fraction_x1e8(raw: str, key: str) -> Option<u64> {
 }
 
 fn json_extract_bool(raw: str, key: str) -> bool {
-    let p = find_json_value_start(raw, key) ?? std.u64.MAX
+    let .Some(p) = find_json_value_start(raw, key) else { return false }
     let bs = std.bytes.of_str(raw)
     let n = bs.len()
-    p + 4 <= n && bs[p] == 116 && bs[p + 1] == 114 && bs[p + 2] == 117 && bs[p + 3] == 101
+    p <= n && n - p >= 4 && bs[p] == 116 && bs[p + 1] == 114 && bs[p + 2] == 117 && bs[p + 3] == 101
 }
 
 fn json_extract_string(raw: str, key: str) -> str {
@@ -301,7 +301,13 @@ fn json_extract_string(raw: str, key: str) -> str {
             if nxt == 34 { out.push("\"") }
             else if nxt == 92 { out.push("\\") }
             else if nxt == 110 { out.push(" ") }
-            else { out.push(raw[i + 1..i + 2].clone()) }
+            else {
+                let w = utf8_char_len(nxt)
+                let end = if i + 1 + w <= n { i + 1 + w } else { n }
+                out.push(raw[i + 1..end].clone())
+                i = end
+                continue
+            }
             i = i + 2
         } else if b == 34 {
             break
@@ -324,7 +330,11 @@ test "JSON text helpers handle scientific notation, braces in strings, and array
     assert json_extract_percent_fraction_x1e8("{\"used_percent\": 18.0}", "used_percent") == .Some(18000000)
     assert json_extract_u64("{\"resets_at\": 1796607123}", "resets_at") == .Some(1796607123)
     assert json_extract_bool("{\"accounting_complete\": true}", "accounting_complete")
+    assert !json_extract_bool("{}", "accounting_complete")
+    assert !json_extract_bool("{\"accounting_complete\": false}", "accounting_complete")
+    assert !json_extract_bool("{\"k\": tru}", "k")
     assert json_extract_string("{\"plan_type\": \"plus\"}", "plan_type") == "plus"
+    assert json_extract_string("{\"note\": \"\\é\"}", "note") == "é"
     let braced = "{\"buckets\":[{\"note\":\"a { fake } brace\",\"id\":\"x\",\"remainingFraction\":0.5}]}"
     let arr = find_json_key_array(braced, "buckets") ?? ""
     let objs = json_array_objects(arr)

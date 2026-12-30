@@ -12,7 +12,7 @@ fn empty_meter_cycle() -> MeterCycle {
     }
 }
 
-fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, complete: bool, model_caps: Map<str, ModelCap>, fallback_wk_cap: u64) -> MeterCycle needs { std.sys.Clock } {
+fn slice_meter_window(calls: [CodexCallSample], start_sec: u64, end_sec: u64, complete: bool, model_caps: Map<str, ModelCap>, fallback_wk_cap: u64) -> MeterCycle {
     let task_set = std.Set.new<u64>()
     let n_calls: u64 = 0
     let fresh: u64 = 0
@@ -144,7 +144,7 @@ fn plan_weekly_spans(plan_rows: [PlanRow]) -> Vec<CycleSpan> {
     sorted
 }
 
-fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCallSample], now_sec: u64, model_caps: Map<str, ModelCap>, fallback_wk_cap: u64) -> MeterWeekPair needs { std.sys.Clock } {
+fn build_meter_weeks(hrows: [HistoryRow], plan_rows: [PlanRow], calls: [CodexCallSample], now_sec: u64, model_caps: Map<str, ModelCap>, fallback_wk_cap: u64) -> MeterWeekPair {
     let week_sec: u64 = 604800
     let grace_sec: u64 = 120
     let spans = plan_weekly_spans(plan_rows)

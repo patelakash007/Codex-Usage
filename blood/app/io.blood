@@ -9,9 +9,9 @@ fn default_logs() -> str needs { std.sys.Env } {
     if home == "" { "" } else { "${home}/.codex" }
 }
 
-fn fail_with(message: str) needs { std.sys.Stdio, std.sys.Process } {
+fn fail_with(message: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(message)
-    std.sys.Process.exit(1)
+    1
 }
 
 fn current_timestamp_local() -> str needs { std.sys.Env, std.sys.Clock } {

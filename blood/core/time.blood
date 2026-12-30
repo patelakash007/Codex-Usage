@@ -46,15 +46,19 @@ fn days_between(start_day: str, end_day: str) -> u64 {
     if bn >= an { (bn - an).to_u64() } else { 0 }
 }
 
-fn local_stamp(t: std.time.Timestamp, format: str) -> str needs { std.sys.Clock } {
-    let local = (try std.time.local(t)).ok() ?? std.time.utc(t)
-    std.time.format_civil(local, format)
+// Canonical IST (UTC+05:30) civil time so day boundaries, traffic bands,
+// and displayed IST timestamps stay consistent regardless of host TZ.
+fn ist_datetime(t: std.time.Timestamp) -> std.time.DateTime {
+    std.time.utc(std.time.Timestamp { ns: t.ns + 19800000000000 })
 }
 
-fn fmt_epoch_short(ts_sec: u64) -> str needs { std.sys.Clock } {
+fn local_stamp(t: std.time.Timestamp, format: str) -> str {
+    std.time.format_civil(ist_datetime(t), format)
+}
+
+fn fmt_epoch_short(ts_sec: u64) -> str {
     let t = std.time.Timestamp { ns: ts_sec.to_i64() * 1000000000 }
-    let dt = (try std.time.local(t)).ok() ?? std.time.utc(t)
-    std.time.format_civil(dt, "%b %d %H:%M")
+    std.time.format_civil(ist_datetime(t), "%b %d %H:%M")
 }
 
 // IST day boundary: local midnight at UTC+05:30.
@@ -88,4 +92,6 @@ test "local timestamps, IST midnight, and traffic bands are exact" {
     assert day_label("2026-12-29") == "Dec 29"
     assert days_in_month("2026-02-10") == 28 && days_in_month("2028-02-10") == 29
     assert days_between("2026-12-01", "2026-12-08") == 7
+    assert local_stamp(std.time.Timestamp { ns: 0 }, "%Y-%m-%d %H:%M:%S") == "1970-01-01 05:30:00"
+    assert fmt_epoch_short(0) == "Jan 01 05:30"
 }

@@ -3,14 +3,20 @@ set -eu
 
 # Unified repository check script for Codex-usage.
 # Usage:
-#   ./scripts/check.sh           # Full checks
-#   ./scripts/check.sh --staged  # Pre-commit checks against git index
+#   ./scripts/check.sh                   # Full checks
+#   ./scripts/check.sh --staged          # Pre-commit checks against git index
+#   ./scripts/check.sh --require-blood   # Fail if Blood compiler is unavailable
 
 MODE="full"
+REQUIRE_BLOOD=0
+if [ "${CI:-}" = "true" ] || [ "${CI:-}" = "1" ]; then
+  REQUIRE_BLOOD=1
+fi
 for arg in "$@"; do
   case "$arg" in
     --staged) MODE="staged" ;;
-    -h|--help) printf 'Usage: %s [--staged]\n' "$0"; exit 0 ;;
+    --require-blood) REQUIRE_BLOOD=1 ;;
+    -h|--help) printf 'Usage: %s [--staged] [--require-blood]\n' "$0"; exit 0 ;;
     *) printf 'Unknown option: %s\n' "$arg" >&2; exit 2 ;;
   esac
 done
@@ -289,6 +295,33 @@ check_html_dashboard() {
       html_ok=0
     fi
   done
+  if ! awk '
+    {
+      s = $0
+      while (match(s, /--[A-Za-z0-9_-]+:/)) {
+        defined[substr(s, RSTART, RLENGTH - 1)] = 1
+        s = substr(s, RSTART + RLENGTH)
+      }
+      s = $0
+      while (match(s, /var\(--[A-Za-z0-9_-]+/)) {
+        used[substr(s, RSTART + 4, RLENGTH - 4)] = 1
+        s = substr(s, RSTART + RLENGTH)
+      }
+    }
+    END {
+      bad = 0
+      for (v in used) {
+        if (!(v in defined)) {
+          printf "index.html references undefined CSS variable: %s\n", v > "/dev/stderr"
+          bad = 1
+        }
+      }
+      if (bad) exit 1
+    }
+  ' "$MATERIALIZED_PATH"; then
+    fail "index.html contains undefined CSS custom properties"
+    html_ok=0
+  fi
   if [ "$html_ok" -eq 1 ]; then pass "Zero-JS, table-free, quota-free HTML dashboard check passed"; fi
 }
 
@@ -298,7 +331,7 @@ check_blood() {
     if command -v "$BLOOD_BIN" >/dev/null 2>&1 || [ -x "$BLOOD_BIN" ]; then
       blood_bin="$BLOOD_BIN"
     else
-      info "BLOOD_BIN='$BLOOD_BIN' not found or not executable; skipping Blood checks"
+      fail "BLOOD_BIN='$BLOOD_BIN' not found or not executable"
       return 0
     fi
   elif command -v blood-android-arm64 >/dev/null 2>&1; then
@@ -306,24 +339,74 @@ check_blood() {
   elif command -v blood >/dev/null 2>&1; then
     blood_bin="blood"
   else
-    info "Blood compiler not found on PATH; skipping Blood checks"
+    if [ "$REQUIRE_BLOOD" -eq 1 ]; then
+      fail "Blood compiler not found on PATH (required)"
+    else
+      info "Blood compiler not found on PATH; skipping Blood checks"
+    fi
     return 0
   fi
-  blood_ok=1
-  info "Running Blood checks with $blood_bin in blood/"
-  if ! (cd "$ROOT/blood" && "$blood_bin" lint); then fail "Blood lint failed"; blood_ok=0; fi
-  dead_out=""
-  if ! dead_out="$(cd "$ROOT/blood" && "$blood_bin" lint --dead --entry codex_usage.main 2>&1)"; then
-    fail "Blood dead-code lint failed"
-    blood_ok=0
-  elif ! printf '%s\n' "$dead_out" | grep -q 'total: 0 dead'; then
-    fail "Blood dead-code lint found dead definitions"
-    printf '%s\n' "$dead_out" >&2
-    blood_ok=0
+  blood_dir="$ROOT/blood"
+  blood_db_flag=""
+  if [ "$MODE" = "staged" ]; then
+    staged_list="$TMP_DIR/blood_staged_paths.txt"
+    git ls-files --cached -- blood fixtures > "$staged_list"
+    while IFS= read -r rel; do
+      [ -n "$rel" ] || continue
+      if ! materialize_path "$rel" 0; then
+        fail "Failed to materialize staged path: $rel"
+        return 0
+      fi
+    done < "$staged_list"
+    blood_dir="$TMP_DIR/index/blood"
+    blood_db_flag="$TMP_DIR/blood-staged.db"
   fi
-  if ! (cd "$ROOT/blood" && "$blood_bin" check); then fail "Blood check failed"; blood_ok=0; fi
-  if ! (cd "$ROOT/blood" && "$blood_bin" test --engine vm); then fail "Blood VM tests failed"; blood_ok=0; fi
+  blood_ok=1
+  info "Running Blood checks with $blood_bin in $blood_dir"
+  if [ -n "$blood_db_flag" ]; then
+    if ! (cd "$blood_dir" && "$blood_bin" --db "$blood_db_flag" lint); then fail "Blood lint failed"; blood_ok=0; fi
+    dead_out=""
+    if ! dead_out="$(cd "$blood_dir" && "$blood_bin" --db "$blood_db_flag" lint --dead --entry codex_usage.main 2>&1)"; then
+      fail "Blood dead-code lint failed"
+      blood_ok=0
+    elif ! printf '%s\n' "$dead_out" | grep -q 'total: 0 dead'; then
+      fail "Blood dead-code lint found dead definitions"
+      printf '%s\n' "$dead_out" >&2
+      blood_ok=0
+    fi
+    if ! (cd "$blood_dir" && "$blood_bin" --db "$blood_db_flag" check); then fail "Blood check failed"; blood_ok=0; fi
+    if ! (cd "$blood_dir" && "$blood_bin" --db "$blood_db_flag" test --engine vm); then fail "Blood VM tests failed"; blood_ok=0; fi
+  else
+    if ! (cd "$blood_dir" && "$blood_bin" lint); then fail "Blood lint failed"; blood_ok=0; fi
+    dead_out=""
+    if ! dead_out="$(cd "$blood_dir" && "$blood_bin" lint --dead --entry codex_usage.main 2>&1)"; then
+      fail "Blood dead-code lint failed"
+      blood_ok=0
+    elif ! printf '%s\n' "$dead_out" | grep -q 'total: 0 dead'; then
+      fail "Blood dead-code lint found dead definitions"
+      printf '%s\n' "$dead_out" >&2
+      blood_ok=0
+    fi
+    if ! (cd "$blood_dir" && "$blood_bin" check); then fail "Blood check failed"; blood_ok=0; fi
+    if ! (cd "$blood_dir" && "$blood_bin" test --engine vm); then fail "Blood VM tests failed"; blood_ok=0; fi
+  fi
   if [ "$blood_ok" -eq 1 ]; then pass "Blood lint, dead-code, check, and VM tests passed"; fi
+}
+
+check_fixtures() {
+  fix_ok=1
+  for rel in fixtures/rollout-0.174.jsonl fixtures/rollout-0.179.jsonl; do
+    if ! materialize_path "$rel" 0 || [ ! -s "$MATERIALIZED_PATH" ]; then
+      fail "Synthetic rollout fixture missing or empty: $rel"
+      fix_ok=0
+      continue
+    fi
+    if ! grep -q '"session_meta"' "$MATERIALIZED_PATH" || ! grep -q '"token_count"' "$MATERIALIZED_PATH"; then
+      fail "Synthetic rollout fixture missing required events: $rel"
+      fix_ok=0
+    fi
+  done
+  if [ "$fix_ok" -eq 1 ]; then pass "Synthetic rollout fixtures verified"; fi
 }
 
 info "Running Codex-usage checks (mode: $MODE)"
@@ -332,6 +415,7 @@ check_forbidden_files
 check_privacy_terms
 check_public_headers
 check_html_dashboard
+check_fixtures
 check_blood
 
 if [ "$ERRORS" -gt 0 ]; then

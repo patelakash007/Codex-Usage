@@ -38,4 +38,21 @@ jobs:
           "$HOME/.blood-host/blood" --version
 
       - name: Run unified checks
-        run: ./scripts/check.sh
+        run: ./scripts/check.sh --require-blood
+
+      - name: Verify native Blood build and fixture smoke test
+        run: |
+          set -euo pipefail
+          export BLOOD_CC="$(command -v clang)"
+          BIN="$RUNNER_TEMP/codex_usage_ci"
+          (cd blood && blood build --dev -o "$BIN")
+          SMOKE="$RUNNER_TEMP/codex_smoke"
+          mkdir -p "$SMOKE/codex/sessions" "$SMOKE/repo" "$SMOKE/stage"
+          cp fixtures/rollout-0.174.jsonl fixtures/rollout-0.179.jsonl "$SMOKE/codex/sessions/"
+          cp rates.json "$SMOKE/repo/rates.json"
+          CODEX_HOME="$SMOKE/codex" CODEX_NOW="2026-02-01 06:00:00" CODEX_NOW_SEC="1769905800" \
+            "$BIN" "$SMOKE/repo" "$SMOKE/stage"
+          test -s "$SMOKE/stage/index.html"
+          test -s "$SMOKE/stage/examples/history.csv"
+          test -s "$SMOKE/stage/examples/daily_history.csv"
+          rm -rf "$SMOKE" "$BIN"

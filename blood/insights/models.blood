@@ -12,6 +12,7 @@ struct ModelAccum {
     out: u64
     thinking: u64
     total_tokens: u64
+    priced_tokens: u64
     cost_micro: u64
     unpriced: u64
 }
@@ -21,13 +22,14 @@ fn new_model_accum(base_model: str, key: str) -> ModelAccum {
         base_model: base_model.clone(),
         name: key.clone(),
         calls: 0, fresh_in: 0, cache_read: 0, out: 0, thinking: 0,
-        total_tokens: 0, cost_micro: 0, unpriced: 0,
+        total_tokens: 0, priced_tokens: 0, cost_micro: 0, unpriced: 0,
     }
 }
 
 struct TaskCostRec {
     model_key: str
     mixed: bool
+    unpriced: bool
     calls: u64
     cost_micro: u64
     tool_calls: u64
@@ -63,17 +65,22 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
         acc.out = acc.out + c.out
         acc.thinking = acc.thinking + c.thinking
         acc.total_tokens = acc.total_tokens + c.total
-        acc.cost_micro = acc.cost_micro + c.cost_micro
-        if !c.known_price { acc.unpriced = acc.unpriced + 1 }
+        if c.known_price {
+            acc.priced_tokens = acc.priced_tokens + c.total
+            acc.cost_micro = acc.cost_micro + c.cost_micro
+        } else {
+            acc.unpriced = acc.unpriced + 1
+        }
         accs.insert(key.clone(), acc)
 
         if c.task_id > 0 {
             let rec = task_map.remove(c.task_id) ?? TaskCostRec {
                 model_key: key.clone(),
-                mixed: false, calls: 0, cost_micro: 0,
+                mixed: false, unpriced: false, calls: 0, cost_micro: 0,
                 tool_calls: task_tools.lookup(c.task_id) ?? 0,
             }
             if rec.model_key != key { rec.mixed = true }
+            if !c.known_price { rec.unpriced = true }
             rec.calls = rec.calls + 1
             rec.cost_micro = rec.cost_micro + c.cost_micro
             task_map.insert(c.task_id, rec)
@@ -83,6 +90,7 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
 
     let task_calls = Map.new<str, u64>()
     let task_counts = Map.new<str, u64>()
+    let priced_task_counts = Map.new<str, u64>()
     let task_cost_sums = Map.new<str, u64>()
     let model_tools = Map.new<str, u64>()
     for tid in task_map.keys_view() {
@@ -91,7 +99,10 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
                 let mk = tr.model_key.clone()
                 task_calls.insert(mk.clone(), (task_calls.lookup(mk) ?? 0) + tr.calls)
                 task_counts.insert(mk.clone(), (task_counts.lookup(mk) ?? 0) + 1)
-                task_cost_sums.insert(mk.clone(), (task_cost_sums.lookup(mk) ?? 0) + tr.cost_micro)
+                if !tr.unpriced {
+                    priced_task_counts.insert(mk.clone(), (priced_task_counts.lookup(mk) ?? 0) + 1)
+                    task_cost_sums.insert(mk.clone(), (task_cost_sums.lookup(mk) ?? 0) + tr.cost_micro)
+                }
                 model_tools.insert(mk.clone(), (model_tools.lookup(mk) ?? 0) + tr.tool_calls)
             }
         }
@@ -123,10 +134,11 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
     for mk in accs.keys_view() {
         if accs.get_view(mk) is .Some(a) {
             let tasks = task_counts.lookup(mk) ?? 0
+            let priced_tasks = priced_task_counts.lookup(mk) ?? 0
             let task_cost = task_cost_sums.lookup(mk) ?? 0
             let m_tools = model_tools.lookup(mk) ?? 0
-            let cost_1m = if a.total_tokens > 0 {
-                (a.cost_micro * 10000 + a.total_tokens / 2) / a.total_tokens
+            let cost_1m = if a.priced_tokens > 0 {
+                mul_div_u64(a.cost_micro, 10000, a.priced_tokens)
             } else { 0 }
             let ttfts = m_ttft.lookup(mk) ?? Vec.new<u64>()
             let walls = m_wall.lookup(mk) ?? Vec.new<u64>()
@@ -148,7 +160,7 @@ fn build_model_stats(calls: [CodexCallSample], tools: [CodexToolSample], message
                 cache_hit_x10: cache_hit_pct_x10(a.fresh_in, a.cache_read),
                 thinking_share_x10: pct_x10_ratio(a.thinking, a.out),
                 task_cost_micro: task_cost,
-                mean_cost_task_x10000: rounded_mean(task_cost, tasks * 100),
+                mean_cost_task_x10000: rounded_mean(task_cost, priced_tasks * 100),
                 task_dur_p50_ms: median_u64(walls),
                 cost_per_1m_x10000: cost_1m,
                 ttft_p50_ms: median_u64(ttfts),
@@ -221,4 +233,18 @@ test "model stats exclude mixed tasks and read speed from messages" {
     assert stats[0].task_dur_p50_ms == 3000 && stats[0].ttft_p50_ms == 500
     assert stats[0].tok_per_sec_x10 == 1500
     assert stats[1].name == "m · low" && stats[1].tasks == 0
+    // Unpriced calls/tasks must not dilute priced cost_per_1m or mean_cost_task denominators.
+    let base_cost_1m = stats[0].cost_per_1m_x10000
+    let base_task_cost = stats[0].mean_cost_task_x10000
+    calls.push(CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 3, ts_sec: 30, day_local: "2026-12-28", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m · high",
+        fresh_in: 100000, cache_read: 0, out: 1000, thinking: 0, visible: 1000, total: 101000,
+        cache_writes: 0, known_price: false, cost_micro: 0, uncached_micro: 0,
+        rate_fresh_x10000: 0, rate_cache_x10000: 0, complete: true, user_linked: true,
+    })
+    let stats2 = build_model_stats(calls.view_of(), tools.view_of(), messages.view_of(), turns.view_of(), Map.new<str, ModelCap>())
+    assert stats2[0].unpriced == 1 && stats2[0].tasks == 2
+    assert stats2[0].cost_per_1m_x10000 == base_cost_1m
+    assert stats2[0].mean_cost_task_x10000 == base_task_cost
 }

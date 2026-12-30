@@ -23,6 +23,9 @@ struct CapCheck {
     plan: str
     rate: str
     model: str
+    model_gen: u64
+    session_number: u64
+    ts_sec: u64
     tokens: u64
     unpriced: u64
     cost_x10000: u64
@@ -36,6 +39,78 @@ struct Cum {
     cost_micro: u64
     tokens: u64
     unpriced: u64
+    model_gen: u64
+}
+
+struct SessionTimeIndex {
+    all_ts: Vec<u64>
+    by_session: Map<u64, Vec<u64>>
+}
+
+fn empty_time_index() -> SessionTimeIndex {
+    SessionTimeIndex { all_ts: Vec.new<u64>(), by_session: Map.new<u64, Vec<u64>>() }
+}
+
+fn build_time_index(calls: [CodexCallSample]) -> SessionTimeIndex {
+    let all_ts = Vec.new<u64>()
+    let by_session = Map.new<u64, Vec<u64>>()
+    let i: u64 = 0
+    while i < calls.len() {
+        let c = calls[i]
+        if c.ts_sec > 0 {
+            all_ts.push(c.ts_sec)
+            let sv = by_session.remove(c.session_number) ?? Vec.new<u64>()
+            sv.push(c.ts_sec)
+            by_session.insert(c.session_number, sv)
+        }
+        i = i + 1
+    }
+    all_ts.sort()
+    let keys = by_session.keys_view().to_vec()
+    for sn in keys {
+        if by_session.remove(sn) is .Some(sv) {
+            sv.sort()
+            by_session.insert(sn, sv)
+        }
+    }
+    SessionTimeIndex { all_ts, by_session }
+}
+
+fn lower_bound_u64(sorted: [u64], target: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = sorted.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if sorted[mid] < target { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn upper_bound_u64(sorted: [u64], target: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = sorted.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if sorted[mid] <= target { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+fn count_ts_range(sorted: [u64], lo_ts: u64, hi_ts: u64) -> u64 {
+    if sorted.len() == 0 || hi_ts < lo_ts { return 0 }
+    let l = lower_bound_u64(sorted, lo_ts)
+    let r = upper_bound_u64(sorted, hi_ts)
+    if r > l { r - l } else { 0 }
+}
+
+fn has_concurrent_other_session(idx: SessionTimeIndex, session_number: u64, lo_ts: u64, hi_ts: u64) -> bool {
+    if idx.all_ts.len() == 0 || session_number == 0 || lo_ts == 0 || hi_ts < lo_ts { return false }
+    let total = count_ts_range(idx.all_ts.view_of(), lo_ts, hi_ts)
+    let own = match idx.by_session.get_view(session_number) {
+        .Some(v) => count_ts_range(v.view_of(), lo_ts, hi_ts),
+        .None => 0,
+    }
+    total > own
 }
 
 fn reading_check(row: HistoryRow, short: bool) -> Option<CapCheck> {
@@ -50,6 +125,9 @@ fn reading_check(row: HistoryRow, short: bool) -> Option<CapCheck> {
         plan: row.plan.clone(),
         rate: row.rate_id.clone(),
         model: "",
+        model_gen: 0,
+        session_number: 0,
+        ts_sec: 0,
         tokens: row.lifetime_total_tokens,
         unpriced: row.lifetime_unpriced,
         cost_x10000: row.lifetime_api_usd_x10000,
@@ -61,13 +139,13 @@ fn reading_check(row: HistoryRow, short: bool) -> Option<CapCheck> {
 
 fn same_cap_window(a: CapCheck, b: CapCheck) -> bool {
     if a.scope != b.scope || a.plan != b.plan || a.rate != b.rate || a.rate == "" { return false }
-    if a.model != b.model || a.minutes != b.minutes || a.unpriced != b.unpriced { return false }
+    if a.model != b.model || a.model_gen != b.model_gen || a.minutes != b.minutes || a.unpriced != b.unpriced { return false }
     let reset_diff = if a.reset > b.reset { a.reset - b.reset } else { b.reset - a.reset }
     if reset_diff > 30 { return false }
     a.tokens <= b.tokens && a.cost_x10000 <= b.cost_x10000 && a.used_x1e8 <= b.used_x1e8
 }
 
-fn collect_cap_checks(checks: [CapCheck], window: str, mut out: Vec<CapPoint>) {
+fn collect_cap_checks(checks: [CapCheck], window: str, idx: SessionTimeIndex, mut out: Vec<CapPoint>) {
     if checks.len() < 2 { return }
     let threshold: u64 = if window == "short" { 5000000 } else { 2000000 }
     // Keep the historical pool reference filter separate from per-model fits.
@@ -82,6 +160,11 @@ fn collect_cap_checks(checks: [CapCheck], window: str, mut out: Vec<CapPoint>) {
         }
         let b = checks[base]
         let c = checks[i]
+        if has_concurrent_other_session(idx, b.session_number, b.ts_sec, c.ts_sec) {
+            base = i
+            i = i + 1
+            continue
+        }
         let delta_used = c.used_x1e8 - b.used_x1e8
         let delta_spend = c.cost_x10000 - b.cost_x10000
         if delta_used > 0 && delta_spend < 5 {
@@ -108,29 +191,36 @@ fn collect_cap_checks(checks: [CapCheck], window: str, mut out: Vec<CapPoint>) {
     }
 }
 
-fn rollout_cap_checks(scan: CodexScanData, short: bool, rate_id: str) -> Vec<CapCheck> needs { std.sys.Clock } {
+fn rollout_cap_checks(scan: CodexScanData, short: bool, rate_id: str) -> Vec<CapCheck> {
     let checks = std.Vec.new<CapCheck>()
     let cum_map = Map.new<u64, Cum>()
     let sess_cost = Map.new<u64, u64>()
     let sess_tokens = Map.new<u64, u64>()
     let sess_unpriced = Map.new<u64, u64>()
+    let sess_model = Map.new<u64, str>()
+    let sess_gen = Map.new<u64, u64>()
     let i: u64 = 0
     while i < scan.calls.len() {
         let c = scan.calls[i]
         let sn = c.session_number
+        let prev_model = sess_model.lookup(sn) ?? ""
+        let gen = sess_gen.lookup(sn) ?? 0
+        if prev_model != "" && prev_model != c.model { gen = gen + 1 }
+        sess_model.insert(sn, c.model.clone())
+        sess_gen.insert(sn, gen)
         let cost = (sess_cost.lookup(sn) ?? 0) + c.cost_micro
         let tokens = (sess_tokens.lookup(sn) ?? 0) + c.total
         let unp = (sess_unpriced.lookup(sn) ?? 0) + (if c.known_price { 0 } else { 1 })
         sess_cost.insert(sn, cost)
         sess_tokens.insert(sn, tokens)
         sess_unpriced.insert(sn, unp)
-        cum_map.insert(i, Cum { cost_micro: cost, tokens, unpriced: unp })
+        cum_map.insert(i, Cum { cost_micro: cost, tokens, unpriced: unp, model_gen: gen })
         i = i + 1
     }
     let r: u64 = 0
     while r < scan.quota_readings.len() {
         let q = scan.quota_readings[r]
-        let cum = cum_map.lookup(q.call_index) ?? Cum { cost_micro: 0, tokens: 0, unpriced: 0 }
+        let cum = cum_map.lookup(q.call_index) ?? Cum { cost_micro: 0, tokens: 0, unpriced: 0, model_gen: 0 }
         let used = if short { q.short_used_x1e8 } else { q.week_used_x1e8 }
         let reset = if short { q.short_reset } else { q.week_reset }
         let minutes = if short { 300 } else { 10080 }
@@ -144,6 +234,9 @@ fn rollout_cap_checks(scan: CodexScanData, short: bool, rate_id: str) -> Vec<Cap
                 plan: if q.plan == "" { "unknown" } else { q.plan.clone() },
                 rate: rate_id.clone(),
                 model: model_name,
+                model_gen: cum.model_gen,
+                session_number: q.session_number,
+                ts_sec: q.ts_sec,
                 tokens: cum.tokens,
                 unpriced: cum.unpriced,
                 cost_x10000: micro_to_x10000(cum.cost_micro),
@@ -216,7 +309,7 @@ fn comparable_caps(rows: [CapRow], rate: str) -> Vec<CapRow> {
     valid
 }
 
-fn build_cap_history(history_rows: [HistoryRow], scan: CodexScanData, existing: Vec<CapRow>, rate_id: str, scan_quality: bool) -> CapBuildResult needs { std.sys.Clock } {
+fn build_cap_history(history_rows: [HistoryRow], scan: CodexScanData, existing: Vec<CapRow>, rate_id: str, scan_quality: bool) -> CapBuildResult {
     let points = Vec.new<CapPoint>()
     let short_hist = Vec.new<CapCheck>()
     let week_hist = Vec.new<CapCheck>()
@@ -226,14 +319,16 @@ fn build_cap_history(history_rows: [HistoryRow], scan: CodexScanData, existing: 
         if reading_check(history_rows[i], false) is .Some(c) { week_hist.push(c) }
         i = i + 1
     }
-    collect_cap_checks(short_hist.view_of(), "short", mut points)
-    collect_cap_checks(week_hist.view_of(), "week", mut points)
+    let no_idx = empty_time_index()
+    collect_cap_checks(short_hist.view_of(), "short", no_idx, mut points)
+    collect_cap_checks(week_hist.view_of(), "week", no_idx, mut points)
 
     if scan_quality && scan.quota_readings.len() > 1 {
+        let idx = build_time_index(scan.calls.view_of())
         let rs = rollout_cap_checks(scan, true, rate_id)
         let rw = rollout_cap_checks(scan, false, rate_id)
-        collect_cap_checks(rs.view_of(), "short", mut points)
-        collect_cap_checks(rw.view_of(), "week", mut points)
+        collect_cap_checks(rs.view_of(), "short", idx, mut points)
+        collect_cap_checks(rw.view_of(), "week", idx, mut points)
     }
 
     let merged = Vec.new<CapPoint>()
@@ -266,31 +361,62 @@ fn build_cap_history(history_rows: [HistoryRow], scan: CodexScanData, existing: 
 }
 
 test "cap intervals require meaningful spend and quota movement" {
+    let no_idx = empty_time_index()
     let checks: Vec<CapCheck> = [
-        CapCheck { stamp: "2026-12-27 10:00:00", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 0, unpriced: 0, cost_x10000: 0, used_x1e8: 0, reset: 1000, minutes: 300 },
-        CapCheck { stamp: "2026-12-27 10:10:00", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 100, unpriced: 0, cost_x10000: 10000, used_x1e8: 5000000, reset: 1000, minutes: 300 },
-        CapCheck { stamp: "2026-12-27 10:20:00", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 200, unpriced: 0, cost_x10000: 10000, used_x1e8: 12000000, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "2026-12-27 10:00:00", scope: "a", plan: "plus", rate: "r", model: "m", model_gen: 0, session_number: 0, ts_sec: 0, tokens: 0, unpriced: 0, cost_x10000: 0, used_x1e8: 0, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "2026-12-27 10:10:00", scope: "a", plan: "plus", rate: "r", model: "m", model_gen: 0, session_number: 0, ts_sec: 0, tokens: 100, unpriced: 0, cost_x10000: 10000, used_x1e8: 5000000, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "2026-12-27 10:20:00", scope: "a", plan: "plus", rate: "r", model: "m", model_gen: 0, session_number: 0, ts_sec: 0, tokens: 200, unpriced: 0, cost_x10000: 10000, used_x1e8: 12000000, reset: 1000, minutes: 300 },
     ]
     let out = Vec.new<CapPoint>()
-    collect_cap_checks(checks.view_of(), "short", mut out)
+    collect_cap_checks(checks.view_of(), "short", no_idx, mut out)
     assert out.len() == 1
     assert out[0].cap_x10000 == 200000
     assert out[0].points_x10000 == 50000
     let off: Vec<CapCheck> = [
-        CapCheck { stamp: "a", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 0, unpriced: 0, cost_x10000: 0, used_x1e8: 0, reset: 1000, minutes: 300 },
-        CapCheck { stamp: "b", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 100, unpriced: 0, cost_x10000: 0, used_x1e8: 5000000, reset: 1000, minutes: 300 },
-        CapCheck { stamp: "c", scope: "a", plan: "plus", rate: "r", model: "m", tokens: 200, unpriced: 0, cost_x10000: 10000, used_x1e8: 10000000, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "a", scope: "a", plan: "plus", rate: "r", model: "m", model_gen: 0, session_number: 0, ts_sec: 0, tokens: 0, unpriced: 0, cost_x10000: 0, used_x1e8: 0, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "b", scope: "a", plan: "plus", rate: "r", model: "m", model_gen: 0, session_number: 0, ts_sec: 0, tokens: 100, unpriced: 0, cost_x10000: 0, used_x1e8: 5000000, reset: 1000, minutes: 300 },
+        CapCheck { stamp: "c", scope: "a", plan: "plus", rate: "r", model: "m", model_gen: 0, session_number: 0, ts_sec: 0, tokens: 200, unpriced: 0, cost_x10000: 10000, used_x1e8: 10000000, reset: 1000, minutes: 300 },
     ]
     let out2 = Vec.new<CapPoint>()
-    collect_cap_checks(off.view_of(), "short", mut out2)
+    collect_cap_checks(off.view_of(), "short", no_idx, mut out2)
     assert out2.len() == 1
     assert out2[0].cap_x10000 == 200000
     let low = CapRow { window: "week", start: "a", end: "b", points_x10000: 20000, cap_x10000: 300000, rate_id: "r" }
     assert comparable_caps([low.clone()], "r").len() == 0
-    provide { std.sys.Clock.Fixed } {
-        let result = build_cap_history([], new_codex_scan(), [low], "r", false)
-        assert result.count == 1 && result.text.contains("0.30000000")
+    let result = build_cap_history([], new_codex_scan(), [low], "r", false)
+    assert result.count == 1 && result.text.contains("0.30000000")
+}
+
+test "rollout cap checks reject intervals overlapped by concurrent sessions" {
+    let scan = new_codex_scan()
+    let c0 = CodexCallSample {
+        session_number: 1, chat_number: 1, task_id: 1, ts_sec: 1798000100, day_local: "2026-12-27", hour_local: 12,
+        model: "m", effort: "high", variant_label: "m (high)",
+        fresh_in: 100, cache_read: 900, out: 10, thinking: 2, visible: 8, total: 1010,
+        cache_writes: 0, known_price: true, cost_micro: 1000000, uncached_micro: 1000000,
+        rate_fresh_x10000: 1000, rate_cache_x10000: 100, complete: true, user_linked: true,
     }
+    let c1 = c0.clone()
+    c1.ts_sec = 1798000200
+    c1.cost_micro = 1000000
+    let other = c0.clone()
+    other.session_number = 2
+    other.ts_sec = 1798000150
+    scan.calls.push(c0.clone())
+    scan.calls.push(c1)
+    scan.quota_readings.push(RolloutQuotaReading {
+        call_index: 0, ts_sec: 1798000100, session_number: 1, plan: "plus",
+        short_used_x1e8: 10000000, short_reset: 1798018000, week_used_x1e8: 10000000, week_reset: 1798600000,
+    })
+    scan.quota_readings.push(RolloutQuotaReading {
+        call_index: 1, ts_sec: 1798000200, session_number: 1, plan: "plus",
+        short_used_x1e8: 15000000, short_reset: 1798018000, week_used_x1e8: 12000000, week_reset: 1798600000,
+    })
+    let isolated = build_cap_history([], scan, [], "r", true)
+    assert isolated.count == 2
+    scan.calls.push(other)
+    let concurrent = build_cap_history([], scan, [], "r", true)
+    assert concurrent.count == 0
 }
 
 test "cap watch counts overlapping readings once and keeps touching intervals" {

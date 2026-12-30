@@ -51,7 +51,7 @@ fn empty_codex_insights(cov_day: str, plan_name: str) -> CodexInsightsBundle {
     }
 }
 
-fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_rows: [PlanBreakdownRow], hrows: [HistoryRow], drows: [DailyRow], crows: [CapRow], now_sec: u64, today_str: str, plan_name: str) -> CodexInsightsBundle needs { std.sys.Clock } {
+fn build_codex_insights(scan: CodexScanData, plan_rows: [PlanRow], breakdown_rows: [PlanBreakdownRow], hrows: [HistoryRow], drows: [DailyRow], crows: [CapRow], now_sec: u64, today_str: str, plan_name: str) -> CodexInsightsBundle {
     let calls = scan.calls.view_of()
     let messages = scan.messages.view_of()
     let turns = scan.turns.view_of()

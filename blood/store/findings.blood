@@ -57,7 +57,7 @@ fn regenerate_findings_md(inp: FindingsInput) -> FindingsResult {
     let priced = if inp.latest_unpriced > 0 {
         " · priced only · ${inp.latest_unpriced} calls without a saved price"
     } else { "" }
-    let api = if inp.latest_calls == inp.latest_unpriced { "Unavailable" } else { fmt_dollars_x10000(inp.latest_life_usd_x10000) }
+    let api = if inp.latest_calls > 0 && inp.latest_calls == inp.latest_unpriced { "Unavailable" } else { fmt_dollars_x10000(inp.latest_life_usd_x10000) }
     head.push("- API value ${api}${priced}\n")
     if inp.meter.plan != "" && inp.meter.plan != "unknown" {
         head.push("- Plan ${inp.meter.plan}\n")
@@ -89,7 +89,7 @@ test "findings updater preserves private notes and fails closed without marker" 
         reset_credits: .None, live: true, measured: "2026-12-27 10:00:00", scope: "s", plan_reply: "", usage_reply: "",
     }
     let res = regenerate_findings_md(FindingsInput {
-        existing: md, timestamp: "2026-12-27 10:00:00", version: "0.179.0", live_ok: true, meter: meter.clone(),
+        existing: md.clone(), timestamp: "2026-12-27 10:00:00", version: "0.179.0", live_ok: true, meter: meter.clone(),
         rows: 5, latest_calls: 100, latest_life_tokens: 1000000, latest_life_usd_x10000: 100000,
         latest_unpriced: 0, overall_cache_hit_x10: 900, today_cache_note: "today 91.0%, +1.0 pts vs avg",
         prior_cost_x10000: 50000, recent_cost_x10000: 40000, delta_cost_neg: true, delta_cost_abs_x10000: 10000,
@@ -103,6 +103,14 @@ test "findings updater preserves private notes and fails closed without marker" 
     assert res.content.contains("Weekly used 18.0%")
     assert !res.content.contains("Cache saved")
     assert !res.content.contains("vs 0%")
+    let zero_res = regenerate_findings_md(FindingsInput {
+        existing: md, timestamp: "2026-12-27 10:00:00", version: "0.179.0", live_ok: false, meter: meter.clone(),
+        rows: 0, latest_calls: 0, latest_life_tokens: 0, latest_life_usd_x10000: 0,
+        latest_unpriced: 0, overall_cache_hit_x10: 0, today_cache_note: "",
+        prior_cost_x10000: 0, recent_cost_x10000: 0, delta_cost_neg: false, delta_cost_abs_x10000: 0,
+        cap_5h_x10000: 0, cap_wk_x10000: 0, quality: true,
+    })
+    assert zero_res.ok && zero_res.content.contains("API value $0.00\n") && !zero_res.content.contains("Unavailable")
     assert !regenerate_findings_md(FindingsInput {
         existing: "no marker here\n", timestamp: "t", version: "v", live_ok: false, meter,
         rows: 1, latest_calls: 1, latest_life_tokens: 1, latest_life_usd_x10000: 1, latest_unpriced: 0,

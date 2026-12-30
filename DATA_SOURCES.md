@@ -29,3 +29,4 @@ A plain-language guide to where `Codex-usage` gets its numbers and what stays on
 - The scanner processes local records in memory and omits conversation text, arguments and raw identifiers from its reports.
 - Raw logs, `history.csv`, `daily_history.csv`, `cap_history.csv`, `plan_history.csv`, `plan_breakdown.csv`, `account_daily.csv`, `account_history.json`, `allowance_estimates.csv`, `FINDINGS.md`, `archive/`, and `blood/codex_usage` are gitignored.
 - Only `index.html` and sanitized aggregate files under `examples/` are exported by `codex-publish`, after passing column allowlists and blocked private/payment term checks.
+- `index.html` and `examples/FINDINGS.md` omit current remaining-quota displays. `examples/history.csv` intentionally retains aggregate quota snapshot columns (`short`, `short_reset`, `week`, `week_reset`) so local history can be reconstructed safely after device recovery.

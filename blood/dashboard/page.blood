@@ -135,6 +135,23 @@ test "Five tabs, live variant defaults and public dashboard boundaries" {
     assert html.contains("Spike days") && !html.contains("Peak outliers")
     assert html.contains("class='pair hot'") && html.contains("Speed · matched") && html.contains("Thinking · matched")
     assert html.contains("id='p4'") && !html.contains("id='p5'")
+    // Every var(--name) used in the dashboard must have a matching --name: definition.
+    let vpos: u64 = 0
+    while (try html.find_from("var(--", vpos)).ok() is .Some(at) {
+        let start = at + 4
+        let end = start + 2
+        while end < html.len() {
+            let b = html.byte(end)
+            if (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 95 {
+                end = end + 1
+            } else {
+                break
+            }
+        }
+        let prop = html[start..end]
+        assert html.contains("${prop}:")
+        vpos = end
+    }
     assert pair("Cap", "$119", "$119", 1189000, 1191000).contains("<i>→</i>")
     assert pair("Cap", "$119", "$120", 1191000, 1200000).contains("<i>↑</i>")
     assert pair_hot("Thinking", "120", "170", 120, 170, true).contains("class='pair hot'")

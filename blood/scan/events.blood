@@ -132,10 +132,10 @@ fn between_ms(start: Option<u64>, finish: Option<u64>, scale: u64) -> Option<u64
     .None
 }
 
-fn event_time(ts: str) -> (u64, str, u64) needs { std.sys.Clock } {
+fn event_time(ts: str) -> (u64, str, u64) {
     if (try std.time.parse_rfc3339(ts)).ok() is .Some(parsed) {
         let sec = (parsed.ns / 1000000000).to_u64()
-        let dt = (try std.time.local(parsed)).ok() ?? std.time.utc(parsed)
+        let dt = ist_datetime(parsed)
         let day = std.time.format_date(dt.date)
         let hour = dt.time.hour.to_u64()
         return (sec, day, hour)

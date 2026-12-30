@@ -100,7 +100,9 @@ fn parse_scaled_u64(raw: str, decimals: u64) -> Option<u64> {
         if b >= 48 && b <= 57 {
             has_digit = true
             let d = (b - 48).to_u64()
-            if sig < 18 {
+            if sig == 0 && d == 0 {
+                if seen_dot { exp10 = exp10 - 1 }
+            } else if sig < 18 {
                 mant = mant * 10 + d
                 sig = sig + 1
                 if seen_dot { exp10 = exp10 - 1 }
@@ -421,6 +423,8 @@ test "parse_scaled_u64 handles decimals and scientific notation exactly" {
     assert parse_scaled_u64("1.25E-2", 8) == .Some(1250000)
     assert parse_scaled_u64("4e-9", 8) == .Some(0)
     assert parse_scaled_u64("1e0", 8) == .Some(100000000)
+    assert parse_scaled_u64("0.0000000000000000001", 19) == .Some(1)
+    assert parse_scaled_u64("000000000000000000012.34", 2) == .Some(1234)
     assert parse_scaled_u64("-0.1", 8).is_none()
     assert parse_scaled_u64("abc", 8).is_none()
     assert parse_scaled_u64("12x", 8).is_none()

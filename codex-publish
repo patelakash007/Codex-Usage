@@ -17,19 +17,54 @@ while [ -L "$src" ]; do
 done
 root="$(CDPATH='' cd -- "$(dirname -- "$src")" && pwd)"
 bin="$root/blood/codex_usage"
+tmp_bin=""
+stage_dir=""
+cleanup() {
+  if [ -n "$tmp_bin" ]; then
+    rm -f "$tmp_bin"
+  fi
+  if [ -n "$stage_dir" ] && [ -d "$stage_dir" ]; then
+    rm -rf "$stage_dir"
+  fi
+}
+trap cleanup EXIT INT TERM
 
 if [ ! -x "$bin" ] || [ -n "$(find "$root/blood" -name '*.blood' -newer "$bin" -print -quit)" ]; then
-  if ! command -v blood >/dev/null 2>&1; then
+  blood_bin=""
+  if [ -n "${BLOOD_BIN:-}" ]; then
+    if command -v "$BLOOD_BIN" >/dev/null 2>&1 || [ -x "$BLOOD_BIN" ]; then
+      blood_bin="$BLOOD_BIN"
+    else
+      echo "BLOOD_BIN='$BLOOD_BIN' is not found or not executable." >&2
+      exit 1
+    fi
+  elif command -v blood-android-arm64 >/dev/null 2>&1; then
+    blood_bin="blood-android-arm64"
+  elif command -v blood >/dev/null 2>&1; then
+    blood_bin="blood"
+  else
     echo "Codex needs a build at $bin but the Blood compiler is unavailable." >&2
     exit 1
   fi
-  export BLOOD_CC="${BLOOD_CC:-$(command -v clang)}"
+  if [ -z "${BLOOD_CC:-}" ]; then
+    if ! BLOOD_CC="$(command -v clang)"; then
+      echo "Codex needs clang (or BLOOD_CC set) to build $bin." >&2
+      exit 1
+    fi
+    export BLOOD_CC
+  fi
+  target="${BLOOD_TARGET:-}"
+  if [ -z "$target" ] && [ "$(uname -o 2>/dev/null || true)" = "Android" ] && [ "$(uname -m 2>/dev/null || true)" = "aarch64" ]; then
+    target="android-arm64"
+  fi
   tmp_bin="$root/blood/codex_usage.$$"
-  if ! (cd "$root/blood" && blood build --release --target android-arm64 -o "$tmp_bin"); then
-    rm -f "$tmp_bin"
-    exit 1
+  if [ -n "$target" ]; then
+    (cd "$root/blood" && "$blood_bin" build --release --target "$target" -o "$tmp_bin")
+  else
+    (cd "$root/blood" && "$blood_bin" build --release -o "$tmp_bin")
   fi
   mv -f "$tmp_bin" "$bin"
+  tmp_bin=""
 fi
 
 branch="$(git -C "$root" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
@@ -39,10 +74,6 @@ if [ "$branch" != "main" ]; then
 fi
 
 stage_dir="$(mktemp -d "$root/.publish-staging.XXXXXX")"
-cleanup_stage() {
-  rm -rf "$stage_dir"
-}
-trap cleanup_stage EXIT INT TERM
 mkdir -p "$stage_dir/examples"
 
 "$bin" "$root" "$stage_dir"
@@ -54,6 +85,7 @@ for f in history.csv daily_history.csv plan_history.csv FINDINGS.md; do
   fi
 done
 rm -rf "$stage_dir"
+stage_dir=""
 trap - EXIT INT TERM
 
 if ! git -C "$root" remote get-url origin >/dev/null 2>&1; then
@@ -67,7 +99,7 @@ if git -C "$root" diff --cached --quiet -- index.html examples/history.csv examp
   exit 0
 fi
 
-stamp="$(date '+%Y-%m-%d %H:%M')"
+stamp="$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M')"
 git -C "$root" commit --only -m "Update dashboard ($stamp)" -- index.html examples/history.csv examples/daily_history.csv examples/plan_history.csv examples/FINDINGS.md
 git -C "$root" push origin main
 echo "Published! GitHub Pages will update shortly."
