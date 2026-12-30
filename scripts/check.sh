@@ -294,8 +294,13 @@ check_html_dashboard() {
 
 check_blood() {
   blood_bin=""
-  if [ -n "${BLOOD_BIN:-}" ] && (command -v "$BLOOD_BIN" >/dev/null 2>&1 || [ -x "$BLOOD_BIN" ]); then
-    blood_bin="$BLOOD_BIN"
+  if [ -n "${BLOOD_BIN:-}" ]; then
+    if command -v "$BLOOD_BIN" >/dev/null 2>&1 || [ -x "$BLOOD_BIN" ]; then
+      blood_bin="$BLOOD_BIN"
+    else
+      info "BLOOD_BIN='$BLOOD_BIN' not found or not executable; skipping Blood checks"
+      return 0
+    fi
   elif command -v blood-android-arm64 >/dev/null 2>&1; then
     blood_bin="blood-android-arm64"
   elif command -v blood >/dev/null 2>&1; then
