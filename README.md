@@ -25,7 +25,7 @@ No flags, subcommands, or background daemons to manage.
 The command builds `blood/codex_usage` if it is missing or a Blood source file is newer. The binary then performs the following steps.
 
 1. **Scans local sessions (read-only metadata only).** Reads `~/.codex/sessions/rollout-*.jsonl` and `~/.codex/archived_sessions/rollout-*.jsonl` to collect numeric metadata: model + reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`, or `default`), fresh input, cache read, visible output, hidden thinking, `AgentMessage` streaming speed & reply time, `task_complete` first-word latency (TTFT) & task duration, task links, tool categories, `ContextCompaction` (`Memory cleanups`), and per-call `rate_limits`. Deduplicates copied events, handles post-compaction zero-delta snapshots, enforces fork boundaries (`subagent_history_start_ordinal`), and cross-checks totals against `~/.codex/state_5.sqlite` when present. The scanner parses rollout records locally and extracts usage metadata only.
-2. **Probes live quota & decimal plan history.** Queries `codex app-server` for live 5-hour/weekly quota meters, reset credits, and account daily buckets, and fetches OpenAI's decimal 7-day plan history (`plan_limit_history?days=7`) via `curl` into `plan_history.csv`, `plan_breakdown.csv`, and `account_daily.csv`. Falls back cleanly to saved CSVs when offline.
+2. **Probes live quota & decimal plan history.** Queries `codex app-server` for live 5-hour/weekly quota meters, reset credits, and account daily buckets, and fetches OpenAI's decimal 7-day plan history (`plan_limit_history?days=7`) via `curl` into `plan_history.csv`, `plan_breakdown.csv`, and `account_daily.csv`. Falls back cleanly to saved CSVs when offline. A detected account switch archives the previous account and clears its cached tables even if fresh history is unavailable.
 3. **Prepares the new snapshot.** Validates saved CSVs and dates, merges daily records while retaining higher totals, then calculates trends and caps from the new rows in memory. After the privacy checks pass, it archives changed daily files under `archive/days/` and writes each file atomically.
 4. **Measures per-model & pool caps live.** Rebuilds `cap_history.csv` from compatible single-model rollout intervals and live history readings (with sanity floors), and measures **each model's own real 5-hour and weekly API-dollar cap directly from `plan_breakdown.csv` + local rollouts**—respecting OpenAI's `data_as_of` reporting delay and filtering out windows with `>15%` off-device web/mobile/desktop usage.
 5. **Refreshes `FINDINGS.md`.** Updates the automatic summary header while keeping personal notes below `<!-- end automatic summary -->` untouched.
@@ -118,6 +118,7 @@ blood/
 fixtures/                     Synthetic rollout test fixtures
 scripts/
   check.sh                    Full check suite (shell, privacy, forbidden files, zero-JS HTML, Blood)
+  test-account-switch.py      Native account-switch and offline-isolation regression
 index.html                    Generated zero-JS GitHub Pages dashboard
 examples/                     Sanitized public CSVs & `FINDINGS.md`
 ```
@@ -140,6 +141,7 @@ blood build --release --target android-arm64 -o codex_usage
 cd ..
 
 ./scripts/check.sh                                    # full repo verification
+python3 scripts/test-account-switch.py blood/codex_usage # synthetic account-switch regression
 ```
 
 Optional shortcuts:

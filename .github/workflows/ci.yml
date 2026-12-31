@@ -55,4 +55,5 @@ jobs:
           test -s "$SMOKE/stage/index.html"
           test -s "$SMOKE/stage/examples/history.csv"
           test -s "$SMOKE/stage/examples/daily_history.csv"
+          python3 scripts/test-account-switch.py "$BIN"
           rm -rf "$SMOKE" "$BIN"
