@@ -55,6 +55,7 @@ Additional precision rules (implemented in `blood/core/format.blood`):
 ## 3. Codex-Specific Data & Calculation Contract
 
 Because OpenAI Codex differs from Antigravity, the UI must honor these exact mechanics:
+- **API value pricing:** Use the verified short or long-context price tier for every listed model; include cached input when testing the 272K threshold.
 - **Per-model caps, boosts & traps stay live (never hardcoded):** `gpt-6.3-astra` (~3× boost), `Sol` / `5.6-luna`, `6-luna`, and trap models (`gpt-6.1-terra`, `gpt-6.2-astra`) all have different real API-dollar caps inside the same `codex` meter. Every cap is measured live from `plan_breakdown.csv` (`[start_utc, min(end_utc, as_of_utc)]`, filtering out `>15%` off-device surface windows).
 - **Reporting lag handled gracefully:** Because `plan_breakdown.csv` lags by several hours (`data_as_of` UTC midnight), any newly used model with no breakdown yet shows `—` / `Est.` instead of inheriting another model's boosted cap.
 - **Model-weighted `Usage`:** Weekly limit, 5h speed breaker, Month to date, Token budget, and Closed cycles weight each model's local spend against its own measured cap to estimate local use. The phone estimate can differ from account use. Show a dash for missing caps on priced spend.

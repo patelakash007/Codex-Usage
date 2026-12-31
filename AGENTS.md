@@ -78,7 +78,7 @@ Never port assumptions blindly from `Agy-usage`. OpenAI Codex behaves differentl
 
 | Task | File(s) |
 |---|---|
-| Update Codex API prices or add models | `rates.json` and `blood/scan/rates.blood` |
+| Update Codex API prices or add models | `rates.json` and `blood/scan/rates.blood` (keep short/long tiers complete for every model) |
 | Fix rollout parsing, compaction, forks, or tool categories | `blood/scan/{rollout,events,sqlite}.blood` |
 | Change number, dollar, percentage, or duration formatting | `blood/core/format.blood` |
 | Fix exact integer math, `mul_div_u64`, or IST time logic | `blood/core/{math,time,jsontext}.blood` |
